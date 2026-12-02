@@ -165,28 +165,28 @@ class EventDrivenArchitectureIntegrationTest {
                 .build());
 
         testCustomer = userRepository.findByPhone("0977777777")
+                .orElseGet(() -> userRepository.save(User.builder()
+                        .username("cust_evt_" + UUID.randomUUID().toString().substring(0, 6))
+                        .phone("0977777777")
+                        .fullName("Khach Hang Loyalty")
+                        .password("secret")
+                        .status(UserStatus.ACTIVE)
+                        .build()));
+
+        testProfile = customerProfileRepository.findByUserId(testCustomer.getId())
                 .orElseGet(() -> {
-                    User u = userRepository.save(User.builder()
-                            .username("cust_evt_" + UUID.randomUUID().toString().substring(0, 6))
-                            .phone("0977777777")
-                            .fullName("Khach Hang Loyalty")
-                            .password("secret")
-                            .status(UserStatus.ACTIVE)
-                            .build());
-                    CustomerProfile profile = CustomerProfile.builder()
-                            .user(u)
+                    CustomerProfile p = CustomerProfile.builder()
+                            .user(testCustomer)
                             .loyaltyPoints(95)
                             .membershipLevel("MEMBER")
                             .build();
-                    customerProfileRepository.save(profile);
-                    u.setCustomerProfile(profile);
-                    return u;
+                    return customerProfileRepository.save(p);
                 });
 
-        testProfile = customerProfileRepository.findById(testCustomer.getCustomerProfile().getId()).orElseThrow();
         testProfile.setLoyaltyPoints(95);
         testProfile.setMembershipLevel("MEMBER");
-        customerProfileRepository.save(testProfile);
+        testProfile = customerProfileRepository.save(testProfile);
+        testCustomer.setCustomerProfile(testProfile);
     }
 
     @Test

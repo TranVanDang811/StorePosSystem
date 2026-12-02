@@ -66,7 +66,7 @@ class ShiftServiceTest {
                 .build();
 
         when(userService.getCurrentUser()).thenReturn(testUser);
-        when(shiftRepository.findByStatus(ShiftStatus.OPEN)).thenReturn(Optional.empty());
+        when(shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(eq(ShiftStatus.OPEN), anyString())).thenReturn(Optional.empty());
 
         when(shiftRepository.save(any(Shift.class))).thenAnswer(invocation -> {
             Shift shift = invocation.getArgument(0);
@@ -99,7 +99,8 @@ class ShiftServiceTest {
                 .build();
 
         when(userService.getCurrentUser()).thenReturn(testUser);
-        when(shiftRepository.findByStatus(ShiftStatus.OPEN)).thenReturn(Optional.of(Shift.builder().status(ShiftStatus.OPEN).build()));
+        when(shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(eq(ShiftStatus.OPEN), anyString()))
+                .thenReturn(Optional.of(Shift.builder().status(ShiftStatus.OPEN).shiftCode("SHIFT-1").build()));
 
         AppException ex = assertThrows(AppException.class, () -> shiftService.openShift(request));
         assertEquals(ErrorCode.SHIFT_ALREADY_OPENED, ex.getErrorCode());
@@ -112,6 +113,7 @@ class ShiftServiceTest {
         Shift openShift = Shift.builder()
                 .shiftCode("SHIFT-20261123-001")
                 .status(ShiftStatus.OPEN)
+                .terminalId("POS_1")
                 .openingCash(BigDecimal.valueOf(1000000))
                 .startTime(LocalDateTime.now().minusHours(8))
                 .openedBy(testUser)
@@ -125,14 +127,15 @@ class ShiftServiceTest {
         // Tổng tiền kiểm đếm: 3,000,000 VND
 
         when(userService.getCurrentUser()).thenReturn(testUser);
-        when(shiftRepository.findByStatus(ShiftStatus.OPEN)).thenReturn(Optional.of(openShift));
+        when(shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(eq(ShiftStatus.OPEN), anyString()))
+                .thenReturn(Optional.of(openShift));
 
         // Tiền bán cash: 2,500,000, hoàn tiền cash: 500,000
         // Expected = 1,000,000 (đầu ca) + 2,500,000 (bán) - 500,000 (hoàn) = 3,000,000
-        when(paymentRepository.sumCashByShift(any(), any())).thenReturn(BigDecimal.valueOf(2500000));
-        when(paymentRepository.sumCashRefunds(any(), any())).thenReturn(BigDecimal.valueOf(500000));
-        when(paymentRepository.countPaidOrders(any(), any())).thenReturn(15L);
-        when(paymentRepository.countCustomers(any(), any())).thenReturn(12L);
+        when(paymentRepository.sumCashByShiftAndTerminal(any(), any(), any())).thenReturn(BigDecimal.valueOf(2500000));
+        when(paymentRepository.sumCashRefundsByTerminal(any(), any(), any())).thenReturn(BigDecimal.valueOf(500000));
+        when(paymentRepository.countPaidOrdersByTerminal(any(), any(), any())).thenReturn(15L);
+        when(paymentRepository.countCustomersByTerminal(any(), any(), any())).thenReturn(12L);
 
         when(shiftRepository.save(any(Shift.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(shiftMapper.toResponse(any(Shift.class))).thenAnswer(invocation -> {
@@ -161,7 +164,8 @@ class ShiftServiceTest {
         CloseShiftRequest request = CloseShiftRequest.builder().build();
 
         when(userService.getCurrentUser()).thenReturn(testUser);
-        when(shiftRepository.findByStatus(ShiftStatus.OPEN)).thenReturn(Optional.empty());
+        when(shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(eq(ShiftStatus.OPEN), anyString())).thenReturn(Optional.empty());
+        when(shiftRepository.findFirstByStatusOrderByStartTimeDesc(ShiftStatus.OPEN)).thenReturn(Optional.empty());
 
         AppException ex = assertThrows(AppException.class, () -> shiftService.closeShift(request));
         assertEquals(ErrorCode.NO_OPENED_SHIFT, ex.getErrorCode());

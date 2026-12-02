@@ -31,6 +31,7 @@ public class CatalogDataInitializer {
 
         @Bean
         @Order(2)
+        @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "app.catalog", name = "init-enabled", havingValue = "true", matchIfMissing = true)
         ApplicationRunner catalogInitRunner(
                         CategoryRepository categoryRepository,
                         SupplierRepository supplierRepository,
@@ -381,11 +382,6 @@ public class CatalogDataInitializer {
                                 }
                                 if (p.getUnit() == null || p.getUnit().isBlank()) {
                                         p.setUnit(unit);
-                                        changed = true;
-                                }
-                                if (p.getStock() <= 0) {
-                                        p.setStock(stock);
-                                        p.setStatus(ProductStatus.ACTIVE);
                                         changed = true;
                                 }
                                 if (changed) {

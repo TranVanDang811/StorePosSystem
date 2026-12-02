@@ -16,4 +16,6 @@ public interface CustomerProfileRepository extends JpaRepository<CustomerProfile
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT cp FROM CustomerProfile cp WHERE cp.id = :id")
     Optional<CustomerProfile> findByIdWithLock(@Param("id") String id);
+
+    Optional<CustomerProfile> findByUserId(String userId);
 }

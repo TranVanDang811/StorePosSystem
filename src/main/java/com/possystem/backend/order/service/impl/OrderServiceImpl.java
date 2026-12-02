@@ -73,9 +73,10 @@ public class OrderServiceImpl implements OrderService {
     @Transactional
     public OrderResponse createOrder(OrderRequest request) {
 
-        // Kiểm tra ca làm việc đang mở (Shift Guarding)
-        shiftRepository.findByStatus(ShiftStatus.OPEN)
-                .orElseThrow(() -> new AppException(ErrorCode.NO_OPENED_SHIFT));
+        // Kiểm tra ca làm việc đang mở (Shift Guarding) - Hỗ trợ đa quầy (multi-terminal)
+        if (!shiftRepository.existsByStatus(ShiftStatus.OPEN)) {
+            throw new AppException(ErrorCode.NO_OPENED_SHIFT);
+        }
 
         // Khởi tạo đơn hàng
         Orders order = Orders.builder()

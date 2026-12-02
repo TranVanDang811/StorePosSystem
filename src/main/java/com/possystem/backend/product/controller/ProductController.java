@@ -96,6 +96,19 @@ public class ProductController {
                 .build();
     }
 
+    // Auto-generate next 6-digit product code
+    @GetMapping("/generate-code")
+    @Operation(summary = "Generate next product code", description = "Tự động sinh mã sản phẩm 6 số theo tiền tố danh mục (Nguyên liệu: 99xxxx, Danh mục: 10xxxx, 11xxxx...)")
+    public ApiResponse<Map<String, String>> generateProductCode(@RequestParam String categoryName) {
+        String code = productService.generateNextProductCode(categoryName);
+        return ApiResponse.<Map<String, String>>builder()
+                .result(Map.of(
+                        "productCode", code,
+                        "categoryName", categoryName
+                ))
+                .build();
+    }
+
     // Get product by code
     @GetMapping("/{productCode}")
     @Operation(summary = "Get product by code", description = "Get product details by product code (productCode)")

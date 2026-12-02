@@ -12,4 +12,6 @@ public interface CategoryService {
     Page<CategoryResponse> getAll(int page, int size, String keyword);
     CategorySummaryResponse getSummary();
     void delete(String category);
+    String getEffectivePrefix(com.possystem.backend.category.entity.Category category);
+    boolean isIngredientCategory(String name);
 }

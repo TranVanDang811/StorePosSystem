@@ -11,6 +11,7 @@ import com.possystem.backend.role.repository.RoleRepository;
 import com.possystem.backend.user.dto.UserCreationRequest;
 import com.possystem.backend.user.dto.UserResponse;
 import com.possystem.backend.user.dto.UserUpdateRequest;
+import com.possystem.backend.user.entity.CustomerProfile;
 import com.possystem.backend.user.entity.User;
 import com.possystem.backend.user.repository.UserRepository;
 import com.possystem.backend.user.service.UserService;
@@ -77,27 +78,63 @@ public class UserServiceImpl implements UserService {
                 .orElseThrow(() -> new AppException(ErrorCode.ROLE_NOT_FOUND));
         user.setRoles(Set.of(role));
 
-        if (role.getName().equals("CUSTOMER")) {
+        if ("CUSTOMER".equalsIgnoreCase(role.getName())) {
             // Khách hàng thì không bắt buộc username, password
-            user.setUsername(null);
-            user.setPassword(null);
+            if (request.getUsername() != null && !request.getUsername().isBlank()) {
+                String cleanUsername = request.getUsername().trim();
+                if (userRepository.existsByUsername(cleanUsername)) {
+                    throw new AppException(ErrorCode.USERNAME_ALREADY_EXISTS);
+                }
+                user.setUsername(cleanUsername);
+            } else {
+                user.setUsername(null);
+            }
+
+            if (request.getPassword() != null && !request.getPassword().isBlank()) {
+                user.setPassword(passwordEncoder.encode(request.getPassword()));
+            } else {
+                user.setPassword(null);
+            }
+
             if (user.getEmail() != null && user.getEmail().isBlank()) {
                 user.setEmail(null);
+            }
+            if (user.getPhone() != null && user.getPhone().isBlank()) {
+                user.setPhone(null);
             }
 
             if (user.getCustomerProfile() != null) {
                 user.getCustomerProfile().setUser(user);
+            } else {
+                CustomerProfile cp = CustomerProfile.builder()
+                        .user(user)
+                        .loyaltyPoints(0)
+                        .membershipLevel("NONE")
+                        .build();
+                user.setCustomerProfile(cp);
             }
         } else {
-            // Nhân viên / admin thì vẫn yêu cầu username, password, email
+            // Nhân viên / quản lý / admin thì vẫn yêu cầu username, password
+            if (request.getUsername() == null || request.getUsername().isBlank()) {
+                throw new AppException(ErrorCode.USERNAME_INVALID);
+            }
+            String cleanUsername = request.getUsername().trim();
+            if (cleanUsername.length() < 3) {
+                throw new AppException(ErrorCode.USERNAME_INVALID);
+            }
+            if (userRepository.existsByUsername(cleanUsername)) {
+                throw new AppException(ErrorCode.USERNAME_ALREADY_EXISTS);
+            }
+            user.setUsername(cleanUsername);
+
             if (request.getPassword() == null || request.getPassword().isBlank()) {
                 throw new AppException(ErrorCode.PASSWORD_REQUIRED);
             }
+            if (request.getPassword().length() < 6) {
+                throw new AppException(ErrorCode.PASSWORD_INVALID);
+            }
             user.setPassword(passwordEncoder.encode(request.getPassword()));
 
-            if (user.getUsername() != null && user.getUsername().isBlank()) {
-                user.setUsername(null);
-            }
             if (user.getEmail() != null && user.getEmail().isBlank()) {
                 user.setEmail(null);
             }
@@ -207,11 +244,21 @@ public class UserServiceImpl implements UserService {
                 .anyMatch(auth -> auth.getAuthority().equals("ROLE_ADMIN") || auth.getAuthority().equals("ADMIN"));
 
         if (isSelf) {
-            if (!passwordEncoder.matches(oldPassword, user.getPassword())) {
+            if (oldPassword == null || !passwordEncoder.matches(oldPassword, user.getPassword())) {
                 throw new AppException(ErrorCode.INVALID_PASSWORD);
             }
         } else if (!isAdmin) {
-            throw new AppException(ErrorCode.UNAUTHORIZED);
+            throw new AppException(ErrorCode.UNAUTHORIZED, "Bạn không có quyền đổi mật khẩu cho người dùng khác");
+        } else {
+            // Admin chỉ có quyền đổi mật khẩu cho tài khoản MANAGE và EMPLOYEE
+            boolean isTargetManageOrEmployee = user.getRoles() != null && user.getRoles().stream().anyMatch(r -> {
+                String roleName = r.getName() != null ? r.getName().toUpperCase() : "";
+                return roleName.equals("MANAGE") || roleName.equals("EMPLOYEE")
+                        || roleName.equals("ROLE_MANAGE") || roleName.equals("ROLE_EMPLOYEE");
+            });
+            if (!isTargetManageOrEmployee) {
+                throw new AppException(ErrorCode.UNAUTHORIZED, "Quản trị viên (Admin) chỉ có quyền đổi mật khẩu cho tài khoản Quản lý (MANAGE) hoặc Nhân viên (EMPLOYEE)");
+            }
         }
 
         user.setPassword(passwordEncoder.encode(newPassword));

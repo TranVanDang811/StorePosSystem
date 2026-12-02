@@ -93,7 +93,7 @@ class OrderServiceTest {
                 .orderDetails(List.of(item1, item2))
                 .build();
 
-        when(shiftRepository.findByStatus(ShiftStatus.OPEN)).thenReturn(Optional.of(Shift.builder().status(ShiftStatus.OPEN).build()));
+        when(shiftRepository.existsByStatus(ShiftStatus.OPEN)).thenReturn(true);
         when(productRepository.findAllById(any())).thenReturn(List.of(productA, productB));
 
         when(orderRepository.save(any(Orders.class))).thenAnswer(invocation -> {
@@ -132,7 +132,7 @@ class OrderServiceTest {
                 .orderDetails(List.of(item))
                 .build();
 
-        when(shiftRepository.findByStatus(ShiftStatus.OPEN)).thenReturn(Optional.of(Shift.builder().status(ShiftStatus.OPEN).build()));
+        when(shiftRepository.existsByStatus(ShiftStatus.OPEN)).thenReturn(true);
         when(productRepository.findAllById(any())).thenReturn(List.of());
 
         AppException ex = assertThrows(AppException.class, () ->
@@ -150,7 +150,7 @@ class OrderServiceTest {
                 .orderDetails(List.of(OrderDetailRequest.builder().productId("prod-1").quantity(1).build()))
                 .build();
 
-        when(shiftRepository.findByStatus(ShiftStatus.OPEN)).thenReturn(Optional.empty());
+        when(shiftRepository.existsByStatus(ShiftStatus.OPEN)).thenReturn(false);
 
         AppException ex = assertThrows(AppException.class, () ->
                 orderService.createOrder(request)

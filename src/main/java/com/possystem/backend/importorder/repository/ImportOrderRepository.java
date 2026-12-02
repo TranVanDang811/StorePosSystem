@@ -18,18 +18,31 @@ public interface ImportOrderRepository extends JpaRepository<ImportOrder, String
 
     @Query("""
         SELECT io FROM ImportOrder io
-        WHERE (:status IS NULL OR io.status = :status)
+        WHERE (:scope IS NULL OR :scope = '' 
+               OR (:scope = 'PENDING' AND io.status IN (
+                    com.possystem.backend.common.enums.ImportStatus.DRAFT, 
+                    com.possystem.backend.common.enums.ImportStatus.RECEIVING, 
+                    com.possystem.backend.common.enums.ImportStatus.PARTIALLY_IMPORTED
+               ))
+               OR (:scope = 'CONFIRMED' AND io.status IN (
+                    com.possystem.backend.common.enums.ImportStatus.IMPORTED, 
+                    com.possystem.backend.common.enums.ImportStatus.CANCELLED
+               )))
+          AND (:status IS NULL OR io.status = :status)
           AND (:supplierName IS NULL OR :supplierName = '' OR LOWER(io.supplier.name) LIKE LOWER(CONCAT('%', :supplierName, '%')))
           AND (:from IS NULL OR io.importDate >= :from)
           AND (:to IS NULL OR io.importDate <= :to)
     """)
     Page<ImportOrder> filterImportOrders(
+            @Param("scope") String scope,
             @Param("status") ImportStatus status,
             @Param("supplierName") String supplierName,
             @Param("from") LocalDateTime from,
             @Param("to") LocalDateTime to,
             Pageable pageable
     );
+
+    java.util.List<ImportOrder> findByStatusIn(java.util.Collection<ImportStatus> statuses);
 
     Page<ImportOrder> findByStatus(ImportStatus status, Pageable pageable);
     long countBySupplier_Id(String supplierId);

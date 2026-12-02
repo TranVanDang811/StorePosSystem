@@ -347,6 +347,8 @@ public class TransactionReliabilityIntegrationTest {
         BigDecimal discountApplied = discountService.applyDiscountCode(order1, code);
         assertEquals(0, BigDecimal.valueOf(10000).compareTo(discountApplied));
 
+        discountService.finalizeDiscountUsage(order1, null);
+
         Discount updatedDiscount = discountRepository.findById(discount.getId()).orElseThrow();
         assertEquals(1, updatedDiscount.getUsedCount());
 

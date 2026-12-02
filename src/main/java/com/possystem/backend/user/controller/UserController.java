@@ -1,6 +1,8 @@
 package com.possystem.backend.user.controller;
 
 import com.possystem.backend.common.enums.UserStatus;
+import com.possystem.backend.common.exception.AppException;
+import com.possystem.backend.common.exception.ErrorCode;
 import com.possystem.backend.common.response.ApiResponse;
 import com.possystem.backend.user.dto.ChangePasswordRequest;
 import com.possystem.backend.user.dto.UserCreationRequest;
@@ -33,6 +35,15 @@ public class UserController {
         @PostMapping
         @Operation(summary = "Create new user", description = "API to create users in the system")
         ApiResponse<UserResponse> createUser(@RequestBody @Valid UserCreationRequest request) {
+                boolean isCustomer = request.getRoles() != null && request.getRoles().equalsIgnoreCase("CUSTOMER");
+                if (!isCustomer) {
+                        if (request.getUsername() == null || request.getUsername().isBlank() || request.getUsername().trim().length() < 3) {
+                                throw new AppException(ErrorCode.USERNAME_INVALID);
+                        }
+                        if (request.getPassword() == null || request.getPassword().isBlank() || request.getPassword().length() < 6) {
+                                throw new AppException(ErrorCode.PASSWORD_INVALID);
+                        }
+                }
                 return ApiResponse.<UserResponse>builder()
                                 .result(userService.createUser(request))
                                 .build();

@@ -367,6 +367,7 @@ public class ImportOrderServiceImpl implements ImportOrderService {
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
     public Page<ImportOrderResponse> getImportOrders(
+            String scope,
             String status,
             String sortByImportDate,
             String supplierName,
@@ -391,6 +392,7 @@ public class ImportOrderServiceImpl implements ImportOrderService {
         Pageable pageable = PageRequest.of(page, size, sort);
 
         Page<ImportOrder> ordersPage = importOrderRepository.filterImportOrders(
+                scope != null && !scope.trim().isEmpty() ? scope.trim().toUpperCase() : null,
                 importStatus,
                 supplierName != null && !supplierName.trim().isEmpty() ? supplierName.trim() : null,
                 fromDateTime,
@@ -456,8 +458,15 @@ public class ImportOrderServiceImpl implements ImportOrderService {
     }
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
-    public ByteArrayInputStream exportImportOrdersToExcel() {
-        List<ImportOrder> orders = importOrderRepository.findAll();
+    public ByteArrayInputStream exportImportOrdersToExcel(String scope) {
+        List<ImportOrder> orders;
+        if ("CONFIRMED".equalsIgnoreCase(scope)) {
+            orders = importOrderRepository.findByStatusIn(List.of(ImportStatus.IMPORTED, ImportStatus.CANCELLED));
+        } else if ("PENDING".equalsIgnoreCase(scope)) {
+            orders = importOrderRepository.findByStatusIn(List.of(ImportStatus.DRAFT, ImportStatus.RECEIVING, ImportStatus.PARTIALLY_IMPORTED));
+        } else {
+            orders = importOrderRepository.findAll();
+        }
         return ImportOrderExcelExporter.exportToExcel(orders);
     }
 

@@ -87,11 +87,12 @@ public class ImportOrderController {
     }
 
 
-    @Operation(summary = "Get list of import orders", description = "Retrieve paginated list of import orders with optional filters by supplier name, status, and date sorting.")
+    @Operation(summary = "Get list of import orders", description = "Retrieve paginated list of import orders with optional filters by supplier name, status, scope (PENDING or CONFIRMED), and date sorting.")
     @GetMapping
     public ApiResponse<Page<ImportOrderResponse>> getImportOrders(
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "10") int size,
+            @RequestParam(required = false) String scope,
             @RequestParam(required = false) String supplierName,
             @RequestParam(required = false) ImportStatus status,
             @RequestParam(required = false) String sortByImportDate,
@@ -106,6 +107,7 @@ public class ImportOrderController {
     ) {
 
         Page<ImportOrderResponse> orders = importOrderService.getImportOrders(
+                scope,
                 status != null ? status.name() : null,
                 sortByImportDate,
                 supplierName,
@@ -159,10 +161,12 @@ public class ImportOrderController {
         );
     }
     //--------------
-    @Operation(summary = "Export import orders to Excel", description = "Export all import orders into an Excel (.xlsx) file.")
+    @Operation(summary = "Export import orders to Excel", description = "Export all or scoped import orders into an Excel (.xlsx) file.")
     @GetMapping("/export")
-    public ResponseEntity<InputStreamResource> exportImportOrdersToExcel() {
-        ByteArrayInputStream in = importOrderService.exportImportOrdersToExcel();
+    public ResponseEntity<InputStreamResource> exportImportOrdersToExcel(
+            @RequestParam(required = false) String scope
+    ) {
+        ByteArrayInputStream in = importOrderService.exportImportOrdersToExcel(scope);
 
         HttpHeaders headers = new HttpHeaders();
         headers.add("Content-Disposition", "attachment; filename=import-orders.xlsx");

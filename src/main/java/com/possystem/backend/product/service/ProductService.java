@@ -20,4 +20,5 @@ public interface ProductService {
     Map<String, Object> getProductStatistics();
     ProductResponse changerStatus(String productId, ProductStatus status);
     List<ProductResponse> getProductsBySupplier(String supplierId);
+    String generateNextProductCode(String categoryName);
 }

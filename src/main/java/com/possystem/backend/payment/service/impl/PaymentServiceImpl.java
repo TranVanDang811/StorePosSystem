@@ -102,10 +102,11 @@ public class PaymentServiceImpl implements PaymentService {
     public PaymentResponse createPayment(PaymentRequest request) {
 
         // =========================
-        // 0. SHIFT GUARD: Bắt buộc phải có ca làm việc đang mở
+        // 0. SHIFT GUARD: Bắt buộc phải có ca làm việc đang mở (Hỗ trợ đa quầy)
         // =========================
-        shiftRepository.findByStatus(ShiftStatus.OPEN)
-                .orElseThrow(() -> new AppException(ErrorCode.NO_OPENED_SHIFT));
+        if (!shiftRepository.existsByStatus(ShiftStatus.OPEN)) {
+            throw new AppException(ErrorCode.NO_OPENED_SHIFT);
+        }
 
         // 0.1 IDEMPOTENCY KEY CHECK: Chống xử lý trùng lặp request
         if (request.getIdempotencyKey() != null && !request.getIdempotencyKey().isBlank()) {
@@ -272,6 +273,10 @@ public class PaymentServiceImpl implements PaymentService {
 
             // =========================
 
+            String effectiveTerminalId = (request.getTerminalId() != null && !request.getTerminalId().isBlank())
+                    ? request.getTerminalId().trim()
+                    : "POS_1";
+
             Payment payment = Payment.builder()
                     .order(order)
                     .user(user)
@@ -284,6 +289,7 @@ public class PaymentServiceImpl implements PaymentService {
                     .paymentDate(LocalDateTime.now())
                     .transactionId(generateTransactionId())
                     .idempotencyKey(request.getIdempotencyKey())
+                    .terminalId(effectiveTerminalId)
                     .note(request.getNote())
                     .earnedPoints(earnedPoints)
                     .usedPoints(actualUsedPoints)
@@ -325,6 +331,11 @@ public class PaymentServiceImpl implements PaymentService {
             }
             order.setStatus(OrderStatus.PAID);
             orderRepository.save(order);
+
+            // Finalize voucher / discount usage on successful payment
+            if (discountService != null && order.getDiscountCode() != null && !order.getDiscountCode().isBlank()) {
+                discountService.finalizeDiscountUsage(order, user);
+            }
 
             // =========================
 
@@ -463,7 +474,7 @@ public class PaymentServiceImpl implements PaymentService {
         return paymentMapper.toPaymentResponse(payment);
     }
 
-    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE')")
     public Page<PaymentResponse> getPayments(
             int page,
             int size,
@@ -494,7 +505,7 @@ public class PaymentServiceImpl implements PaymentService {
             paymentMethod = PaymentMethod.valueOf(method);
         }
 
-        Pageable pageable = PageRequest.of(page, size);
+        Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, size));
 
         return paymentRepository.filterPayments(
                 from,
@@ -505,7 +516,7 @@ public class PaymentServiceImpl implements PaymentService {
                 pageable).map(paymentMapper::toPaymentResponse);
     }
 
-    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE')")
     public PaymentSummaryResponse getPaymentSummary(
             String fromDate,
             String toDate,
@@ -570,7 +581,7 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     // --------
-    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE')")
     @Transactional
     public PaymentResponse refundItems(String paymentId, RefundRequest request) {
 
@@ -706,7 +717,7 @@ public class PaymentServiceImpl implements PaymentService {
         }
     }
 
-    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE')")
     public List<RefundRecord> getRefundHistory(String paymentId) {
         Payment payment = paymentRepository.findById(paymentId)
                 .orElseThrow(() -> new AppException(ErrorCode.PAYMENT_NOT_FOUND));

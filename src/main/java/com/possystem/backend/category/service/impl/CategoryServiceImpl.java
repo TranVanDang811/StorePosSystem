@@ -52,8 +52,14 @@ public class CategoryServiceImpl implements CategoryService {
         if (category.getName() != null) {
             category.setName(category.getName().trim());
         }
+        if (request.getPrefixCode() != null && !request.getPrefixCode().isBlank()) {
+            category.setPrefixCode(request.getPrefixCode().trim());
+        } else {
+            category.setPrefixCode(calculateNextCategoryPrefix(category.getName()));
+        }
         category = categoryRepository.save(category);
         CategoryResponse response = categoryMapper.toCategoryResponse(category);
+        response.setPrefixCode(getEffectivePrefix(category));
         response.setProductCount(0L);
         if (cacheInvalidationService != null) {
             cacheInvalidationService.evictCategoryCaches();
@@ -83,8 +89,13 @@ public class CategoryServiceImpl implements CategoryService {
             category.setDescription(request.getDescription().trim());
         }
 
+        if (request.getPrefixCode() != null && !request.getPrefixCode().isBlank()) {
+            category.setPrefixCode(request.getPrefixCode().trim());
+        }
+
         Category saved = categoryRepository.save(category);
         CategoryResponse response = categoryMapper.toCategoryResponse(saved);
+        response.setPrefixCode(getEffectivePrefix(saved));
         response.setProductCount(productRepository.countByCategory_Id(saved.getId()));
         if (cacheInvalidationService != null) {
             cacheInvalidationService.evictCategoryCaches();
@@ -105,6 +116,7 @@ public class CategoryServiceImpl implements CategoryService {
         Category category = categoryRepository.findById(categoryId)
                 .orElseThrow(() -> new AppException(ErrorCode.CATEGORY_NOT_FOUND));
         CategoryResponse response = categoryMapper.toCategoryResponse(category);
+        response.setPrefixCode(getEffectivePrefix(category));
         response.setProductCount(productRepository.countByCategory_Id(category.getId()));
         return response;
     }
@@ -141,6 +153,7 @@ public class CategoryServiceImpl implements CategoryService {
 
         return categoryPage.map(cat -> {
             CategoryResponse res = categoryMapper.toCategoryResponse(cat);
+            res.setPrefixCode(getEffectivePrefix(cat));
             res.setProductCount(productCountMap.getOrDefault(cat.getId(), 0L));
             return res;
         });
@@ -190,5 +203,64 @@ public class CategoryServiceImpl implements CategoryService {
         if (cacheInvalidationService != null) {
             cacheInvalidationService.evictCategoryCaches();
         }
+    }
+
+    @Override
+    public boolean isIngredientCategory(String name) {
+        if (name == null) return false;
+        String lower = name.trim().toLowerCase();
+        return lower.equals("ingredient")
+                || lower.contains("nguyên liệu")
+                || lower.contains("vật tư")
+                || lower.contains("nguyen lieu");
+    }
+
+    @Override
+    public String getEffectivePrefix(Category category) {
+        if (category == null) return "10";
+        if (category.getPrefixCode() != null && !category.getPrefixCode().isBlank()) {
+            return category.getPrefixCode().trim();
+        }
+        if (isIngredientCategory(category.getName())) {
+            return "99";
+        }
+        // If cat-10, cat-20, cat-30 in id
+        if (category.getId() != null && category.getId().startsWith("cat-")) {
+            String suffix = category.getId().replace("cat-", "");
+            if (suffix.matches("^\\d+$")) {
+                return suffix;
+            }
+        }
+        // Fallback: order all non-ingredient categories by createdAt/id
+        java.util.List<Category> all = categoryRepository.findAll(org.springframework.data.domain.Sort.by("createdAt").ascending());
+        int index = 0;
+        for (Category c : all) {
+            if (isIngredientCategory(c.getName())) continue;
+            if (c.getId() != null && c.getId().equals(category.getId())) {
+                return String.format("%02d", 10 + index);
+            }
+            index++;
+        }
+        return "10";
+    }
+
+    private String calculateNextCategoryPrefix(String categoryName) {
+        if (isIngredientCategory(categoryName)) {
+            return "99";
+        }
+        java.util.List<Category> all = categoryRepository.findAll();
+        java.util.Set<String> used = new java.util.HashSet<>();
+        for (Category c : all) {
+            if (c.getPrefixCode() != null && c.getPrefixCode().matches("^\\d{2}$")) {
+                used.add(c.getPrefixCode());
+            }
+        }
+        for (int i = 10; i <= 98; i++) {
+            String code = String.format("%02d", i);
+            if (!used.contains(code)) {
+                return code;
+            }
+        }
+        return "98";
     }
 }

@@ -227,19 +227,63 @@ public class ReportServiceImpl implements ReportService {
             revenueLast7Days.add(dailyRevenueMap.getOrDefault(day, BigDecimal.ZERO));
         }
 
-        // top products today
+        // top products today, week & month
         List<Object[]> topProductData = orderRepository.findTopSellingProducts(today);
         List<TopProductDTO> topProducts = new ArrayList<>(reportMapper.toTopProductDTOList(topProductData));
 
-        // recent orders
-        List<Orders> recentOrderEntities = orderRepository.findTop5ByOrderByCreatedAtDesc();
-        List<RecentOrderDTO> recentOrders = new ArrayList<>(recentOrderEntities.stream()
-                .map(o -> new RecentOrderDTO(
-                        o.getOrderCode(),
-                        o.getFinalAmount(),
-                        o.getStatus(),
-                        o.getCreatedAt()))
-                .toList());
+        List<Object[]> topProductDataWeek = orderRepository.findTopSellingProductsBetween(startWeek, endDay);
+        List<TopProductDTO> topProductsWeek = new ArrayList<>(reportMapper.toTopProductDTOList(topProductDataWeek));
+
+        List<Object[]> topProductDataMonth = orderRepository.findTopSellingProductsBetween(startMonth, endDay);
+        List<TopProductDTO> topProductsMonth = new ArrayList<>(reportMapper.toTopProductDTOList(topProductDataMonth));
+
+        // recent orders (fetch top 10 with full details, items summary and payment method)
+        List<Orders> recentOrderEntities = orderRepository.findTop10ByOrderByCreatedAtDesc();
+        List<String> orderIds = recentOrderEntities.stream().map(Orders::getId).toList();
+        Map<String, com.possystem.backend.payment.entity.Payment> paymentByOrderId = new HashMap<>();
+        if (!orderIds.isEmpty()) {
+            List<com.possystem.backend.payment.entity.Payment> payments = paymentRepository.findByOrder_IdIn(orderIds);
+            for (com.possystem.backend.payment.entity.Payment p : payments) {
+                if (p.getOrder() != null) {
+                    paymentByOrderId.put(p.getOrder().getId(), p);
+                }
+            }
+        }
+
+        List<RecentOrderDTO> recentOrders = new ArrayList<>();
+        for (Orders o : recentOrderEntities) {
+            String itemsSummary = "";
+            int totalItems = 0;
+            if (o.getOrderDetails() != null && !o.getOrderDetails().isEmpty()) {
+                itemsSummary = o.getOrderDetails().stream()
+                        .map(od -> od.getQuantity() + "x " + (od.getProduct() != null ? od.getProduct().getName() : "Món"))
+                        .collect(Collectors.joining(", "));
+                totalItems = o.getOrderDetails().stream()
+                        .mapToInt(od -> od.getQuantity() != null ? od.getQuantity() : 1)
+                        .sum();
+            }
+
+            com.possystem.backend.payment.entity.Payment p = paymentByOrderId.get(o.getId());
+            String paymentMethod = p != null && p.getMethod() != null ? p.getMethod().name() : null;
+            String cashierName = null;
+            if (p != null && p.getUser() != null) {
+                cashierName = p.getUser().getFullName() != null && !p.getUser().getFullName().isBlank()
+                        ? p.getUser().getFullName()
+                        : p.getUser().getUsername();
+            }
+
+            recentOrders.add(RecentOrderDTO.builder()
+                    .orderId(o.getId())
+                    .orderCode(o.getOrderCode())
+                    .amount(o.getFinalAmount() != null ? o.getFinalAmount() : o.getTotalPrice())
+                    .status(o.getStatus())
+                    .createdAt(o.getCreatedAt())
+                    .itemsSummary(itemsSummary)
+                    .totalItems(totalItems)
+                    .paymentMethod(paymentMethod)
+                    .cashierName(cashierName)
+                    .build());
+        }
 
         // inventory alerts
         long outOfStockCount = productRepository.countOutOfStock();
@@ -258,6 +302,8 @@ public class ReportServiceImpl implements ReportService {
                 .todayOrders(todayOrders)
                 .revenueLast7Days(revenueLast7Days)
                 .topProductsToday(topProducts)
+                .topProductsWeek(topProductsWeek)
+                .topProductsMonth(topProductsMonth)
                 .recentOrders(recentOrders)
                 .outOfStockCount(outOfStockCount)
                 .lowStockCount(lowStockCount)

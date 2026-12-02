@@ -124,7 +124,7 @@ class PaymentServiceTest {
                 .cashReceived(BigDecimal.valueOf(100000))
                 .build();
 
-        when(shiftRepository.findByStatus(ShiftStatus.OPEN)).thenReturn(Optional.empty());
+        when(shiftRepository.existsByStatus(ShiftStatus.OPEN)).thenReturn(false);
 
         AppException ex = assertThrows(AppException.class, () -> paymentService.createPayment(request));
         assertEquals(ErrorCode.NO_OPENED_SHIFT, ex.getErrorCode());
@@ -140,7 +140,7 @@ class PaymentServiceTest {
                 .cashReceived(BigDecimal.valueOf(100000))
                 .build();
 
-        when(shiftRepository.findByStatus(ShiftStatus.OPEN)).thenReturn(Optional.of(Shift.builder().status(ShiftStatus.OPEN).build()));
+        when(shiftRepository.existsByStatus(ShiftStatus.OPEN)).thenReturn(true);
         when(orderRepository.findById("order-1")).thenReturn(Optional.of(testOrder));
         when(paymentRepository.findByOrder_Id("order-1")).thenReturn(null);
         when(productRepository.findAllByIdWithLock(any())).thenReturn(java.util.List.of(testProduct));
@@ -180,7 +180,7 @@ class PaymentServiceTest {
                 .cashReceived(BigDecimal.valueOf(100000))
                 .build();
 
-        when(shiftRepository.findByStatus(ShiftStatus.OPEN)).thenReturn(Optional.of(Shift.builder().status(ShiftStatus.OPEN).build()));
+        when(shiftRepository.existsByStatus(ShiftStatus.OPEN)).thenReturn(true);
         when(orderRepository.findById("order-1")).thenReturn(Optional.of(testOrder));
         when(paymentRepository.findByOrder_Id("order-1")).thenReturn(null);
         when(productRepository.findAllByIdWithLock(any())).thenReturn(java.util.List.of(testProduct));

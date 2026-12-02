@@ -11,13 +11,15 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 @FieldDefaults(level = AccessLevel.PRIVATE)
-
 public class ShiftClosingReportResponse {
 
+     String id;
      String closedById;
      String closedByName;
      String openedByName;
-    String shiftCode;
+     String shiftCode;
+     String terminalId;
+     String note;
      LocalDateTime startTime;
      LocalDateTime endTime;
 

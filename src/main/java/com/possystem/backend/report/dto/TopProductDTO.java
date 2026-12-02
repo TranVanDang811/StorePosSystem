@@ -14,4 +14,9 @@ public class TopProductDTO {
     String productName;
     Integer quantity;
     BigDecimal revenue;
+    String categoryName;
+    String imageUrl;
+    BigDecimal price;
+    Integer currentStock;
+    String productId;
 }

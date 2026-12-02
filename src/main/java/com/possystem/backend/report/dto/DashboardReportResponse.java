@@ -25,6 +25,8 @@ public class DashboardReportResponse {
     List<BigDecimal> revenueLast7Days;
 
     List<TopProductDTO> topProductsToday;
+    List<TopProductDTO> topProductsWeek;
+    List<TopProductDTO> topProductsMonth;
 
     List<RecentOrderDTO> recentOrders;
 

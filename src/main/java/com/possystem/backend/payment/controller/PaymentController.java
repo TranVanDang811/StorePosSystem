@@ -69,7 +69,7 @@ public class PaymentController {
                         @RequestParam(required = false) String keyword) {
                 return ApiResponse.<Page<PaymentResponse>>builder()
                                 .result(paymentService.getPayments(
-                                                page - 1,
+                                                Math.max(0, page - 1),
                                                 size,
                                                 fromDate,
                                                 toDate,

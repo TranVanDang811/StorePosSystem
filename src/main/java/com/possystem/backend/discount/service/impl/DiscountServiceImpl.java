@@ -186,15 +186,12 @@ public class DiscountServiceImpl implements DiscountService {
         return discountMapper.toDiscountResponse(discount);
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public BigDecimal applyDiscountCode(Orders order, String discountCode) {
-
         BigDecimal discountAmount;
 
         if (discountCode != null && !discountCode.isBlank()) {
-
-            Discount discount = discountRepository.findByCodeWithLock(discountCode.trim())
-                    .or(() -> discountRepository.findByCode(discountCode.trim()))
+            Discount discount = discountRepository.findByCode(discountCode.trim())
                     .orElseThrow(() -> new AppException(ErrorCode.DISCOUNT_NOT_FOUND, discountCode));
 
             if (!discount.isCurrentlyValid()) {
@@ -212,7 +209,33 @@ public class DiscountServiceImpl implements DiscountService {
                 discountAmount = order.getTotalPrice();
             }
 
-            // Ghi nhận lượt sử dụng & cập nhật usedCount
+            order.setDiscountCode(discountCode);
+            order.setDiscountAmount(discountAmount.setScale(2, RoundingMode.HALF_UP));
+        } else {
+            order.setDiscountAmount(BigDecimal.ZERO);
+        }
+
+        return order.getDiscountAmount();
+    }
+
+    @Override
+    @Transactional
+    public void finalizeDiscountUsage(Orders order, com.possystem.backend.user.entity.User user) {
+        if (order == null || order.getDiscountCode() == null || order.getDiscountCode().isBlank()) {
+            return;
+        }
+
+        String discountCode = order.getDiscountCode().trim();
+        Discount discount = discountRepository.findByCodeWithLock(discountCode)
+                .or(() -> discountRepository.findByCode(discountCode))
+                .orElse(null);
+
+        if (discount == null) {
+            log.warn("Discount code {} not found when finalizing order {}", discountCode, order.getOrderCode());
+            return;
+        }
+
+        if (discount.isCurrentlyValid()) {
             discount.incrementUsedCount();
             discountRepository.save(discount);
 
@@ -221,17 +244,15 @@ public class DiscountServiceImpl implements DiscountService {
                     DiscountUsage usage = DiscountUsage.builder()
                             .discount(discount)
                             .order(order)
-                            .discountAmount(discountAmount)
+                            .userPhone(user != null ? user.getPhone() : null)
+                            .discountAmount(order.getDiscountAmount() != null ? order.getDiscountAmount() : BigDecimal.ZERO)
                             .usedAt(LocalDateTime.now())
                             .build();
                     discountUsageRepository.save(usage);
                 }
             }
 
-            order.setDiscountCode(discountCode);
-            order.setDiscountAmount(discountAmount.setScale(2, RoundingMode.HALF_UP));
-
-            if (outboxPublisher != null && discountAmount.compareTo(BigDecimal.ZERO) > 0) {
+            if (outboxPublisher != null && order.getDiscountAmount() != null && order.getDiscountAmount().compareTo(BigDecimal.ZERO) > 0) {
                 java.util.Map<String, Object> voucherPayload = new java.util.LinkedHashMap<>();
                 voucherPayload.put("discountId", discount.getId());
                 voucherPayload.put("discountCode", discount.getCode());
@@ -241,7 +262,7 @@ public class DiscountServiceImpl implements DiscountService {
                 voucherPayload.put("discountAmount", order.getDiscountAmount());
                 voucherPayload.put("usedCount", discount.getUsedCount());
                 voucherPayload.put("usageLimit", discount.getUsageLimit());
-                outboxPublisher.publish(
+                outboxPublisher.publishInCurrentTransaction(
                         "VOUCHER",
                         discount.getId(),
                         PosEventType.VOUCHER_REDEEMED,
@@ -256,12 +277,9 @@ public class DiscountServiceImpl implements DiscountService {
             if (businessMetrics != null) {
                 businessMetrics.recordVoucherRedemption("SUCCESS", order.getDiscountAmount());
             }
-
         } else {
-            order.setDiscountAmount(BigDecimal.ZERO);
+            log.warn("Discount code {} is no longer valid at payment time for order {}", discountCode, order.getOrderCode());
         }
-
-        return order.getDiscountAmount();
     }
 
     @Transactional

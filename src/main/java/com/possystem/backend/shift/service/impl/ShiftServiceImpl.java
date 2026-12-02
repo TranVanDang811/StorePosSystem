@@ -7,38 +7,37 @@ import com.possystem.backend.common.observability.PosBusinessMetrics;
 import com.possystem.backend.common.outbox.event.PosEventType;
 import com.possystem.backend.common.outbox.service.OutboxPublisher;
 import com.possystem.backend.common.util.mapper.ShiftMapper;
-import com.possystem.backend.shift.util.ShiftReportRenderer;
-import com.possystem.backend.order.repository.OrderRepository;
-import com.possystem.backend.payment.repository.PaymentRepository;
-import com.possystem.backend.shift.dto.CloseShiftRequest;
-import com.possystem.backend.shift.dto.OpenShiftRequest;
-import com.possystem.backend.shift.dto.ShiftClosingReportResponse;
-import com.possystem.backend.shift.dto.ShiftResponse;
+import com.possystem.backend.shift.dto.*;
 import com.possystem.backend.shift.entity.Shift;
 import com.possystem.backend.shift.repository.ShiftRepository;
 import com.possystem.backend.shift.service.ShiftService;
+import com.possystem.backend.shift.util.ShiftReportRenderer;
+import com.possystem.backend.payment.repository.PaymentRepository;
 import com.possystem.backend.user.entity.User;
 import com.possystem.backend.user.service.UserService;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.transaction.annotation.Transactional;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Predicate;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
-import org.springframework.core.io.ByteArrayResource;
-import org.springframework.http.HttpHeaders;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
-import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
-import java.text.NumberFormat;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
-import java.util.Locale;
+import java.time.LocalTime;
+import java.util.*;
 
-import static org.apache.poi.ss.util.CellUtil.createCell;
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -50,24 +49,18 @@ public class ShiftServiceImpl implements ShiftService {
     final UserService userService;
     final OutboxPublisher outboxPublisher;
     final PosBusinessMetrics businessMetrics;
+
     @Override
     @Transactional
     public ShiftResponse openShift(OpenShiftRequest request) {
         User currentUser = userService.getCurrentUser();
         String terminalId = (request.getTerminalId() != null && !request.getTerminalId().isBlank())
                 ? request.getTerminalId().trim()
-                : "MAIN_COUNTER";
+                : "POS_1";
 
-        shiftRepository.findByStatusAndTerminalId(ShiftStatus.OPEN, terminalId)
+        shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(ShiftStatus.OPEN, terminalId)
                 .ifPresent(s -> {
                     throw new AppException(ErrorCode.SHIFT_ALREADY_OPENED, "Ca làm việc tại quầy " + terminalId + " đã được mở (" + s.getShiftCode() + ")");
-                });
-
-        shiftRepository.findByStatus(ShiftStatus.OPEN)
-                .ifPresent(s -> {
-                    if (s.getTerminalId() == null || s.getTerminalId().equalsIgnoreCase(terminalId)) {
-                        throw new AppException(ErrorCode.SHIFT_ALREADY_OPENED);
-                    }
                 });
 
         Shift shift = Shift.builder()
@@ -90,83 +83,46 @@ public class ShiftServiceImpl implements ShiftService {
     @Override
     @Transactional
     public ShiftResponse closeShift(CloseShiftRequest request) {
-
         // 1. Lấy user hiện tại
         User currentUser = userService.getCurrentUser();
 
-        // 2. Lấy ca đang mở
+        // 2. Lấy ca đang mở theo quầy
         String terminalId = (request.getTerminalId() != null && !request.getTerminalId().isBlank())
                 ? request.getTerminalId().trim()
-                : "MAIN_COUNTER";
+                : "POS_1";
 
-        Shift shift = shiftRepository.findByStatusAndTerminalId(ShiftStatus.OPEN, terminalId)
-                .or(() -> shiftRepository.findByStatus(ShiftStatus.OPEN))
+        Shift shift = shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(ShiftStatus.OPEN, terminalId)
+                .or(() -> shiftRepository.findFirstByStatusOrderByStartTimeDesc(ShiftStatus.OPEN))
                 .orElseThrow(() -> new AppException(ErrorCode.NO_OPENED_SHIFT));
 
         LocalDateTime now = LocalDateTime.now();
+        String shiftTerminal = shift.getTerminalId();
 
-        // =========================
-        // 3. TIỀN BÁN (CASH)
-        // =========================
-        BigDecimal cashSales =
-                paymentRepository.sumCashByShift(shift.getStartTime(), now);
+        // 3. TIỀN BÁN (CASH) - Phân tách theo quầy thu ngân (Terminal Isolation)
+        BigDecimal cashSales = paymentRepository.sumCashByShiftAndTerminal(shift.getStartTime(), now, shiftTerminal);
+        if (cashSales == null) cashSales = BigDecimal.ZERO;
 
-        if (cashSales == null) {
-            cashSales = BigDecimal.ZERO;
-        }
-
-        // =========================
         // 4. TIỀN REFUND (CASH)
-        // =========================
-        BigDecimal cashRefunds =
-                paymentRepository.sumCashRefunds(shift.getStartTime(), now);
+        BigDecimal cashRefunds = paymentRepository.sumCashRefundsByTerminal(shift.getStartTime(), now, shiftTerminal);
+        if (cashRefunds == null) cashRefunds = BigDecimal.ZERO;
 
-        if (cashRefunds == null) {
-            cashRefunds = BigDecimal.ZERO;
-        }
+        // 5. EXPECTED CASH
+        BigDecimal expectedCash = shift.getOpeningCash().add(cashSales).subtract(cashRefunds);
 
-        // =========================
-        // 5. EXPECTED CASH (CHUẨN POS)
-        // =========================
-        BigDecimal expectedCash =
-                shift.getOpeningCash()
-                        .add(cashSales)
-                        .subtract(cashRefunds);
-
-        // =========================
         // 6. TIỀN THỰC TẾ KIỂM
-        // =========================
         BigDecimal countedCash = calculateCash(request);
 
-        // =========================
-        // 7. CHÊNH LỆCH (ÂM / DƯƠNG)
-        // =========================
-        BigDecimal difference =
-                countedCash.subtract(expectedCash);
+        // 7. CHÊNH LỆCH
+        BigDecimal difference = countedCash.subtract(expectedCash);
 
-        // =========================
         // 8. TIỀN NỘP KÉT
-        // =========================
-        BigDecimal depositedCash =
-                countedCash.subtract(shift.getOpeningCash());
+        BigDecimal depositedCash = countedCash.subtract(shift.getOpeningCash());
 
-        // =========================
-        // 9. THỐNG KÊ
-        // =========================
-        long totalOrders =
-                paymentRepository.countPaidOrders(shift.getStartTime(), now);
+        // 9. THỐNG KÊ ĐƠN HÀNG & KHÁCH THEO QUẦY
+        long totalOrders = paymentRepository.countPaidOrdersByTerminal(shift.getStartTime(), now, shiftTerminal);
+        long totalCustomers = paymentRepository.countCustomersByTerminal(shift.getStartTime(), now, shiftTerminal);
 
-        long totalCustomers =
-                paymentRepository.countCustomers(shift.getStartTime(), now);
-
-        // =========================
-        // 10. SET USER
-        // =========================
         shift.setClosedBy(currentUser);
-
-        // =========================
-        // 11. SET MỆNH GIÁ TIỀN
-        // =========================
         shift.setNote500k(request.getNote500k());
         shift.setNote200k(request.getNote200k());
         shift.setNote100k(request.getNote100k());
@@ -177,33 +133,21 @@ public class ShiftServiceImpl implements ShiftService {
         shift.setNote2k(request.getNote2k());
         shift.setNote1k(request.getNote1k());
 
-        // =========================
-        // 12. SET DATA QUAN TRỌNG
-        // =========================
         shift.setOpeningCash(shift.getOpeningCash());
         shift.setCashSales(cashSales);
         shift.setCashRefunds(cashRefunds);
-
         shift.setExpectedCash(expectedCash);
         shift.setCountedCash(countedCash);
         shift.setDifference(difference);
         shift.setDepositedCash(depositedCash);
-
         shift.setTotalOrders(totalOrders);
         shift.setTotalCustomers(totalCustomers);
-
-        // =========================
-        // 13. CLOSE SHIFT
-        // =========================
         shift.setEndTime(now);
         shift.setStatus(ShiftStatus.CLOSED);
 
-        // =========================
-        // 14. SAVE & EMIT SHIFT_CLOSED OUTBOX EVENT
-        // =========================
         Shift savedShift = shiftRepository.save(shift);
         if (outboxPublisher != null) {
-            java.util.Map<String, Object> shiftPayload = new java.util.LinkedHashMap<>();
+            Map<String, Object> shiftPayload = new LinkedHashMap<>();
             shiftPayload.put("shiftId", savedShift.getId());
             shiftPayload.put("shiftCode", savedShift.getShiftCode());
             shiftPayload.put("terminalId", savedShift.getTerminalId());
@@ -239,17 +183,147 @@ public class ShiftServiceImpl implements ShiftService {
     @Override
     public ShiftResponse getCurrentShift(String terminalId) {
         Shift shift = null;
-        if (terminalId != null && !terminalId.isBlank()) {
-            shift = shiftRepository.findByStatusAndTerminalId(ShiftStatus.OPEN, terminalId.trim()).orElse(null);
+        if (terminalId != null && !terminalId.isBlank() && !"ALL".equalsIgnoreCase(terminalId)) {
+            shift = shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(ShiftStatus.OPEN, terminalId.trim()).orElse(null);
         }
         if (shift == null) {
-            shift = shiftRepository.findByStatus(ShiftStatus.OPEN).orElse(null);
+            shift = shiftRepository.findFirstByStatusOrderByStartTimeDesc(ShiftStatus.OPEN).orElse(null);
         }
         return shiftMapper.toResponse(shift);
     }
 
-    private BigDecimal calculateCash(CloseShiftRequest r) {
+    @Override
+    public ShiftClosingReportResponse getShiftReport() {
+        return getShiftReport(null);
+    }
 
+    @Override
+    public ShiftClosingReportResponse getShiftReport(String terminalId) {
+        Shift shift = null;
+        if (terminalId != null && !terminalId.isBlank() && !"ALL".equalsIgnoreCase(terminalId)) {
+            shift = shiftRepository.findTopByStatusAndTerminalIdOrderByEndTimeDesc(ShiftStatus.CLOSED, terminalId.trim()).orElse(null);
+        }
+        if (shift == null) {
+            shift = shiftRepository.findTopByStatusOrderByEndTimeDesc(ShiftStatus.CLOSED)
+                    .orElseThrow(() -> new AppException(ErrorCode.NO_CLOSED_SHIFT));
+        }
+
+        return shiftMapper.toClosingReportResponse(shift);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<ShiftClosingReportResponse> getShiftHistory(ShiftHistoryQueryRequest request) {
+        int page = Math.max(0, request.getPage());
+        int size = Math.min(100, Math.max(1, request.getSize()));
+        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "endTime", "startTime"));
+
+        Specification<Shift> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+
+            // 1. Quầy POS terminalId
+            if (request.getTerminalId() != null && !request.getTerminalId().isBlank() && !"ALL".equalsIgnoreCase(request.getTerminalId())) {
+                predicates.add(cb.equal(cb.upper(root.get("terminalId")), request.getTerminalId().trim().toUpperCase()));
+            }
+
+            // 2. Trạng thái ca
+            if (request.getStatus() != null && !request.getStatus().isBlank() && !"ALL".equalsIgnoreCase(request.getStatus())) {
+                try {
+                    ShiftStatus status = ShiftStatus.valueOf(request.getStatus().trim().toUpperCase());
+                    predicates.add(cb.equal(root.get("status"), status));
+                } catch (Exception ignored) {
+                }
+            } else if (request.getStatus() == null || request.getStatus().isBlank()) {
+                predicates.add(cb.equal(root.get("status"), ShiftStatus.CLOSED));
+            }
+
+            // 3. Tìm kiếm theo từ khóa
+            if (request.getKeyword() != null && !request.getKeyword().isBlank()) {
+                String kw = "%" + request.getKeyword().trim().toLowerCase() + "%";
+                Predicate codeMatch = cb.like(cb.lower(root.get("shiftCode")), kw);
+                Predicate noteMatch = cb.like(cb.lower(root.get("note")), kw);
+                Predicate openedMatch = cb.like(cb.lower(root.join("openedBy", JoinType.LEFT).get("fullName")), kw);
+                Predicate closedMatch = cb.like(cb.lower(root.join("closedBy", JoinType.LEFT).get("fullName")), kw);
+                predicates.add(cb.or(codeMatch, noteMatch, openedMatch, closedMatch));
+            }
+
+            // 4. Khoảng thời gian
+            if (request.getFromDate() != null && !request.getFromDate().isBlank()) {
+                try {
+                    LocalDate from = LocalDate.parse(request.getFromDate().trim());
+                    predicates.add(cb.greaterThanOrEqualTo(root.get("startTime"), LocalDateTime.of(from, LocalTime.MIN)));
+                } catch (Exception ignored) {
+                }
+            }
+
+            if (request.getToDate() != null && !request.getToDate().isBlank()) {
+                try {
+                    LocalDate to = LocalDate.parse(request.getToDate().trim());
+                    predicates.add(cb.lessThanOrEqualTo(root.get("startTime"), LocalDateTime.of(to, LocalTime.MAX)));
+                } catch (Exception ignored) {
+                }
+            }
+
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+
+        Page<Shift> shifts = shiftRepository.findAll(spec, pageable);
+        return shifts.map(shiftMapper::toClosingReportResponse);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ShiftHistorySummaryResponse getShiftHistorySummary(String terminalId, String fromDate, String toDate) {
+        ShiftHistoryQueryRequest req = ShiftHistoryQueryRequest.builder()
+                .terminalId(terminalId)
+                .fromDate(fromDate)
+                .toDate(toDate)
+                .status("CLOSED")
+                .page(0)
+                .size(1000)
+                .build();
+
+        Page<ShiftClosingReportResponse> history = getShiftHistory(req);
+        List<ShiftClosingReportResponse> content = history.getContent();
+
+        long totalShifts = history.getTotalElements();
+        BigDecimal totalCashSales = BigDecimal.ZERO;
+        BigDecimal totalDifference = BigDecimal.ZERO;
+        BigDecimal totalOpeningCash = BigDecimal.ZERO;
+        BigDecimal totalCountedCash = BigDecimal.ZERO;
+        Map<String, Long> terminalBreakdown = new LinkedHashMap<>();
+
+        for (ShiftClosingReportResponse s : content) {
+            if (s.getCashSales() != null) totalCashSales = totalCashSales.add(s.getCashSales());
+            if (s.getDifference() != null) totalDifference = totalDifference.add(s.getDifference());
+            if (s.getOpeningCash() != null) totalOpeningCash = totalOpeningCash.add(s.getOpeningCash());
+            if (s.getCountedCash() != null) totalCountedCash = totalCountedCash.add(s.getCountedCash());
+
+            String term = s.getTerminalId() != null ? s.getTerminalId() : "POS_1";
+            terminalBreakdown.put(term, terminalBreakdown.getOrDefault(term, 0L) + 1);
+        }
+
+        return ShiftHistorySummaryResponse.builder()
+                .totalShifts(totalShifts)
+                .totalCashSales(totalCashSales)
+                .totalDifference(totalDifference)
+                .totalOpeningCash(totalOpeningCash)
+                .totalCountedCash(totalCountedCash)
+                .terminalBreakdown(terminalBreakdown)
+                .build();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ShiftClosingReportResponse getShiftDetail(String shiftIdOrCode) {
+        Shift shift = shiftRepository.findByShiftCode(shiftIdOrCode)
+                .or(() -> shiftRepository.findById(shiftIdOrCode))
+                .orElseThrow(() -> new AppException(ErrorCode.SHIFT_NOT_FOUND));
+
+        return shiftMapper.toClosingReportResponse(shift);
+    }
+
+    private BigDecimal calculateCash(CloseShiftRequest r) {
         long total =
                 safe(r.getNote500k()) * 500000L +
                         safe(r.getNote200k()) * 200000L +
@@ -262,60 +336,6 @@ public class ShiftServiceImpl implements ShiftService {
                         safe(r.getNote1k()) * 1000L;
 
         return BigDecimal.valueOf(total);
-    }
-
-    @Override
-    public ShiftClosingReportResponse getShiftReport() {
-
-        Shift shift = shiftRepository
-                .findTopByStatusOrderByEndTimeDesc(ShiftStatus.CLOSED)
-                .orElseThrow(() -> new AppException(ErrorCode.NO_CLOSED_SHIFT));
-
-        LocalDateTime start = shift.getStartTime();
-        LocalDateTime end = shift.getEndTime();
-
-        long totalOrders =
-                paymentRepository.countPaidOrders(start, end);
-
-        long totalCustomers =
-                paymentRepository.countCustomers(start, end);
-
-        return ShiftClosingReportResponse.builder()
-                .startTime(start)
-                .endTime(end)
-                .openingCash(shift.getOpeningCash())
-                .cashSales(shift.getCashSales())
-                .cashRefunds(shift.getCashRefunds())
-                .shiftCode(shift.getShiftCode())
-                .expectedCash(shift.getExpectedCash())
-                .countedCash(shift.getCountedCash())
-                .difference(shift.getDifference())
-                .depositedCash(shift.getDepositedCash())
-           
-                .closedById(
-                        shift.getClosedBy() != null ? shift.getClosedBy().getId() : null
-                )
-                .closedByName(
-                        shift.getClosedBy() != null ? shift.getClosedBy().getFullName() : null
-                )
-
-                .openedByName(
-                        shift.getOpenedBy() != null ? shift.getOpenedBy().getFullName() : null
-                )
-
-                .note500k(shift.getNote500k())
-                .note200k(shift.getNote200k())
-                .note100k(shift.getNote100k())
-                .note50k(shift.getNote50k())
-                .note20k(shift.getNote20k())
-                .note10k(shift.getNote10k())
-                .note5k(shift.getNote5k())
-                .note2k(shift.getNote2k())
-                .note1k(shift.getNote1k())
-
-                .totalOrdersPaid(totalOrders)
-                .totalCustomers(totalCustomers)
-                .build();
     }
 
     private long safe(Long value) {
@@ -333,11 +353,10 @@ public class ShiftServiceImpl implements ShiftService {
                 now.getSecond()
         );
     }
-    //-----------------
+
     @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
     @Transactional(readOnly = true)
     public ResponseEntity<String> exportShiftReportHtml(String shiftCode) {
-
         Shift shift = shiftRepository.findByShiftCode(shiftCode)
                 .orElseThrow(() -> new AppException(ErrorCode.SHIFT_NOT_FOUND));
 

@@ -15,14 +15,8 @@ import java.util.List;
 @AllArgsConstructor
 @FieldDefaults(level = AccessLevel.PRIVATE)
 public class UserCreationRequest {
-    @NotBlank(message = "Tên đăng nhập không được để trống")
-    @Size(min = 3, message = "Tên đăng nhập tối thiểu 3 ký tự")
     String username;
-
-    @NotBlank(message = "Mật khẩu không được để trống")
-    @Size(min = 6, message = "Mật khẩu tối thiểu 6 ký tự")
     String password;
-
     String fullName;
     String email;
     String phone;

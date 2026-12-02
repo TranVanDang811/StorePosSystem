@@ -32,6 +32,9 @@ public interface ProductRepository extends JpaRepository<Product, String> {
 
   Optional<Product> findByProductCodeIgnoreCase(String productCode);
 
+  @Query("SELECT p.productCode FROM Product p WHERE p.productCode LIKE CONCAT(:prefix, '%') AND LENGTH(p.productCode) = 6")
+  List<String> findCodesByPrefix(@Param("prefix") String prefix);
+
   long countByStatus(ProductStatus status);
 
   boolean existsByProductCode(String productCode);

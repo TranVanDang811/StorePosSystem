@@ -13,11 +13,28 @@ public interface ReportMapper {
     default TopProductDTO toTopProductDTO(Object[] row) {
         if (row == null) return null;
 
-        return TopProductDTO.builder()
+        TopProductDTO.TopProductDTOBuilder builder = TopProductDTO.builder()
                 .productName((String) row[0])
-                .quantity(((Number) row[1]).intValue())
-                .revenue((BigDecimal) row[2])
-                .build();
+                .quantity(row[1] != null ? ((Number) row[1]).intValue() : 0)
+                .revenue(row[2] != null ? (BigDecimal) row[2] : BigDecimal.ZERO);
+
+        if (row.length > 3 && row[3] != null) {
+            builder.categoryName((String) row[3]);
+        }
+        if (row.length > 4 && row[4] != null) {
+            builder.imageUrl((String) row[4]);
+        }
+        if (row.length > 5 && row[5] != null) {
+            builder.price((BigDecimal) row[5]);
+        }
+        if (row.length > 6 && row[6] != null) {
+            builder.currentStock(((Number) row[6]).intValue());
+        }
+        if (row.length > 7 && row[7] != null) {
+            builder.productId((String) row[7]);
+        }
+
+        return builder.build();
     }
 
     List<TopProductDTO> toTopProductDTOList(List<Object[]> rows);

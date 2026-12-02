@@ -1,6 +1,7 @@
 server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful
+  forward-headers-strategy: ${FORWARD_HEADERS_STRATEGY:framework}
   servlet:
     context-path: ${CONTEXT_PATH:/backend}
 
@@ -95,6 +96,8 @@ cloudinary:
   api-secret: ${CLOUDINARY_API_SECRET:}
 
 app:
+  catalog:
+    init-enabled: ${APP_CATALOG_INIT_ENABLED:true}
   ai:
     enabled: ${AI_ENABLED:true}
     provider: ${AI_PROVIDER:openai}

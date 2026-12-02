@@ -70,6 +70,7 @@ public final class ShiftReportRenderer {
                 <div class="center">
                     <h3>SHIFT REPORT</h3>
                     <div>%s</div>
+                    <div class="bold" style="margin-top: 3px; font-size: 13px;">QUẦY: %s</div>
                 </div>
 
                 <hr/>
@@ -108,6 +109,7 @@ public final class ShiftReportRenderer {
                 </html>
                 """.formatted(
                 r.getShiftCode(),
+                r.getTerminalId() != null ? r.getTerminalId() : "POS 1",
                 formatDateTime(r.getStartTime()),
                 formatDateTime(r.getEndTime()),
                 r.getOpenedByName() != null ? r.getOpenedByName() : "",

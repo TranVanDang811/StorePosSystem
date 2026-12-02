@@ -27,12 +27,11 @@ import java.util.Arrays;
 public class SecurityConfig {
     // Truy cập không cần security
     private static final String[] PUBLIC_POST_ENDPOINTS = {
-            "/auth/token", "/auth/introspect", "/auth/logout", "/auth/refresh",
-            "/payments/webhook/**"
+            "/auth/token", "/auth/introspect", "/auth/logout", "/auth/refresh"
     };
 
     private static final String[] PUBLIC_GET_ENDPOINTS = {
-            "/actuator/health", "/actuator/info", "/actuator/prometheus",
+            "/actuator/health", "/actuator/info",
             "/swagger-ui/**", "/v3/api-docs/**", "/swagger-ui.html",
             "/ws/pos/**"
     };
@@ -82,6 +81,7 @@ public class SecurityConfig {
                     // Cho phép public endpoints
                     request.requestMatchers(HttpMethod.POST, PUBLIC_POST_ENDPOINTS).permitAll();
                     request.requestMatchers(HttpMethod.GET, PUBLIC_GET_ENDPOINTS).permitAll();
+                    request.requestMatchers(HttpMethod.GET, "/actuator/prometheus").hasAuthority("ROLE_ADMIN");
 
                     // Các API khác cần login
                     request.anyRequest().authenticated();

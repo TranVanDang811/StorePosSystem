@@ -46,6 +46,9 @@ public class Payment extends AbstractEntity {
     @Column(name = "idempotency_key", length = 100, unique = true)
     String idempotencyKey; // Khóa chống trùng lặp thanh toán
 
+    @Column(name = "terminal_id", length = 50)
+    String terminalId; // Quầy thanh toán POS
+
     String note; // Ghi chú
 
     @Column(precision = 15, scale = 2)

@@ -18,6 +18,7 @@ public interface DiscountService {
     DiscountResponse getByCode(String code);
     DiscountResponse getDiscountById(String id);
     BigDecimal applyDiscountCode(Orders order, String discountCode);
+    void finalizeDiscountUsage(Orders order, com.possystem.backend.user.entity.User user);
     PointDiscountResult applyPointDiscount(CustomerProfile profile,
                                            Integer requestUsedPoints,
                                            BigDecimal orderAmount);

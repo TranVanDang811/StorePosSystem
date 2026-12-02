@@ -164,14 +164,39 @@ public class RateLimitingFilter extends OncePerRequestFilter {
         String remoteAddr = request.getRemoteAddr();
         String xfHeader = request.getHeader("X-Forwarded-For");
 
-        // Anti-IP spoofing: only trust X-Forwarded-For when originating from local
-        // reverse proxy
+        // Anti-IP spoofing: only trust X-Forwarded-For when originating from local or private container reverse proxy
         if (xfHeader != null && !xfHeader.isBlank() && !"unknown".equalsIgnoreCase(xfHeader)) {
-            if ("127.0.0.1".equals(remoteAddr) || "0:0:0:0:0:0:0:1".equals(remoteAddr)) {
+            if (isTrustedProxy(remoteAddr)) {
                 return xfHeader.split(",")[0].trim();
             }
         }
         return remoteAddr != null ? remoteAddr : "unknown";
+    }
+
+    private boolean isTrustedProxy(String ip) {
+        if (ip == null || ip.isBlank()) {
+            return false;
+        }
+        if ("127.0.0.1".equals(ip) || "0:0:0:0:0:0:0:1".equals(ip) || "localhost".equalsIgnoreCase(ip)) {
+            return true;
+        }
+        // IPv4 private ranges: 10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12 (Docker bridge networks)
+        if (ip.startsWith("10.") || ip.startsWith("192.168.")) {
+            return true;
+        }
+        if (ip.startsWith("172.")) {
+            String[] parts = ip.split("\\.");
+            if (parts.length >= 2) {
+                try {
+                    int secondOctet = Integer.parseInt(parts[1]);
+                    if (secondOctet >= 16 && secondOctet <= 31) {
+                        return true;
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return false;
     }
 
     private record TierSpec(String tierName, String endpointGroup, int maxPerMinute) {

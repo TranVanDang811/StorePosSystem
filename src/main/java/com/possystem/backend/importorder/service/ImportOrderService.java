@@ -13,6 +13,7 @@ public interface ImportOrderService {
     ImportOrderResponse confirmAndFinalize(String orderId);
     ImportOrderResponse cancelImportOrder(String orderId);
     Page<ImportOrderResponse> getImportOrders(
+            String scope,
             String status,
             String sortByImportDate,
             String supplierName,
@@ -22,7 +23,7 @@ public interface ImportOrderService {
             int size);
     ImportOrderResponse getById(String id);
     void deleteImportOrder(String orderId);
-    ByteArrayInputStream exportImportOrdersToExcel();
+    ByteArrayInputStream exportImportOrdersToExcel(String scope);
     ImportOrderResponse receiveImportOrderDetail(
             String orderId,
             String detailId,

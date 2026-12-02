@@ -31,9 +31,6 @@ public class JwtAuthenticationEntryPoint implements AuthenticationEntryPoint {
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding("UTF-8");
 
-        // Clear any existing content
-        response.getWriter().flush();
-
         ApiResponse<?> apiResponse = ApiResponse.error(
                 errorCode.getCode(),
                 "Token is invalid or expired"

@@ -17,6 +17,7 @@ import java.util.List;
 @Repository
 public interface PaymentRepository extends JpaRepository<Payment, String> {
     Payment findByOrder_Id(String orderId);
+    List<Payment> findByOrder_IdIn(java.util.Collection<String> orderIds);
 
     java.util.Optional<Payment> findByIdempotencyKey(String idempotencyKey);
     boolean existsByIdempotencyKey(String idempotencyKey);
@@ -85,12 +86,31 @@ AND p.paymentDate BETWEEN :start AND :end
     BigDecimal sumCashByShift(LocalDateTime start, LocalDateTime end);
 
     @Query("""
+SELECT COALESCE(SUM(p.amount),0)
+FROM Payment p
+WHERE p.method = 'CASH'
+AND p.status = 'SUCCESS'
+AND p.paymentDate BETWEEN :start AND :end
+AND (:terminalId IS NULL OR p.terminalId = :terminalId)
+""")
+    BigDecimal sumCashByShiftAndTerminal(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end, @Param("terminalId") String terminalId);
+
+    @Query("""
 SELECT COUNT(p)
 FROM Payment p
 WHERE p.status = 'SUCCESS'
 AND p.paymentDate BETWEEN :start AND :end
 """)
     long countPaidOrders(LocalDateTime start, LocalDateTime end);
+
+    @Query("""
+SELECT COUNT(p)
+FROM Payment p
+WHERE p.status = 'SUCCESS'
+AND p.paymentDate BETWEEN :start AND :end
+AND (:terminalId IS NULL OR p.terminalId = :terminalId)
+""")
+    long countPaidOrdersByTerminal(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end, @Param("terminalId") String terminalId);
 
     @Query("""
 SELECT COUNT(DISTINCT p.user.id)
@@ -102,6 +122,16 @@ AND p.paymentDate BETWEEN :start AND :end
     long countCustomers(LocalDateTime start, LocalDateTime end);
 
     @Query("""
+SELECT COUNT(DISTINCT p.user.id)
+FROM Payment p
+WHERE p.user IS NOT NULL
+AND p.status = 'SUCCESS'
+AND p.paymentDate BETWEEN :start AND :end
+AND (:terminalId IS NULL OR p.terminalId = :terminalId)
+""")
+    long countCustomersByTerminal(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end, @Param("terminalId") String terminalId);
+
+    @Query("""
 SELECT COALESCE(SUM(p.totalRefunded), 0)
 FROM Payment p
 WHERE p.method = 'CASH'
@@ -109,6 +139,16 @@ AND p.status IN ('SUCCESS', 'REFUNDED')
 AND p.paymentDate BETWEEN :start AND :end
 """)
     BigDecimal sumCashRefunds(LocalDateTime start, LocalDateTime end);
+
+    @Query("""
+SELECT COALESCE(SUM(p.totalRefunded), 0)
+FROM Payment p
+WHERE p.method = 'CASH'
+AND p.status IN ('SUCCESS', 'REFUNDED')
+AND p.paymentDate BETWEEN :start AND :end
+AND (:terminalId IS NULL OR p.terminalId = :terminalId)
+""")
+    BigDecimal sumCashRefundsByTerminal(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end, @Param("terminalId") String terminalId);
 
     @Query("""
 SELECT p FROM Payment p

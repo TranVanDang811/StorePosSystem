@@ -1,6 +1,7 @@
 server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful
+  forward-headers-strategy: framework
   error:
     include-stacktrace: never
     include-message: never
@@ -80,6 +81,10 @@ management:
   tracing:
     sampling:
       probability: ${TRACE_SAMPLING_PROBABILITY:0.25}
+
+app:
+  catalog:
+    init-enabled: ${APP_CATALOG_INIT_ENABLED:false}
 
 logging:
   file:

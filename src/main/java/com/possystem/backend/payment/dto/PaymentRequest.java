@@ -33,4 +33,6 @@ public class PaymentRequest {
     String note;
 
     String idempotencyKey;
+
+    String terminalId;
 }

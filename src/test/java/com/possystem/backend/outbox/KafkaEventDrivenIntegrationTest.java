@@ -165,11 +165,14 @@ class KafkaEventDrivenIntegrationTest {
         assertEquals(OutboxEvent.OutboxStatus.PROCESSED, outboxEventRepository.findById(payEvt.getId()).orElseThrow().getStatus());
         assertEquals(OutboxEvent.OutboxStatus.PROCESSED, outboxEventRepository.findById(shiftEvt.getId()).orElseThrow().getStatus());
 
-        awaitCondition(10000, () ->
+        awaitCondition(15000, () ->
                 invoiceRecordRepository.existsByPaymentId(payId)
                         && auditEventRepository.existsByEventId(orderEvt.getId())
                         && auditEventRepository.existsByEventId(payEvt.getId())
-                        && auditEventRepository.existsByEventId(shiftEvt.getId()));
+                        && auditEventRepository.existsByEventId(shiftEvt.getId())
+                        && projectionRepository.findByMetricDate(LocalDate.now())
+                                .map(p -> p.getShiftsClosed() >= 1L && p.getPaymentsCompleted() >= 1L)
+                                .orElse(false));
 
         DailySalesProjection proj = projectionRepository.findByMetricDate(LocalDate.now()).orElse(null);
         assertNotNull(proj);
