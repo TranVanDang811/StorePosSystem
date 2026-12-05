@@ -15,12 +15,20 @@
             </encoder>
         </appender>
 
-        <logger name="com.possystem.backend" level="DEBUG"/>
-        <logger name="org.hibernate.SQL" level="DEBUG"/>
+        <appender name="ASYNC_DEV_CONSOLE" class="ch.qos.logback.classic.AsyncAppender">
+            <appender-ref ref="DEV_CONSOLE"/>
+            <queueSize>1024</queueSize>
+            <discardingThreshold>0</discardingThreshold>
+            <neverBlock>true</neverBlock>
+            <includeCallerData>false</includeCallerData>
+        </appender>
+
+        <logger name="com.possystem.backend" level="INFO"/>
+        <logger name="org.hibernate.SQL" level="WARN"/>
         <logger name="org.springframework.web" level="INFO"/>
 
         <root level="INFO">
-            <appender-ref ref="DEV_CONSOLE"/>
+            <appender-ref ref="ASYNC_DEV_CONSOLE"/>
         </root>
     </springProfile>
 

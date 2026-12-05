@@ -29,6 +29,9 @@ public class Orders extends AbstractEntity {
     @Column(name = "discount_code")
     String discountCode;
 
+    @Column(name = "terminal_id", length = 50)
+    String terminalId;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     OrderStatus status;  // Trạng thái đơn hàng
@@ -37,6 +40,7 @@ public class Orders extends AbstractEntity {
     @Builder.Default
     Long version = 0L;
 
-    @OneToMany(mappedBy = "order", cascade = CascadeType.ALL,orphanRemoval = true)
+    @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
+    @org.hibernate.annotations.BatchSize(size = 50)
     Set<OrderDetail> orderDetails;
 }

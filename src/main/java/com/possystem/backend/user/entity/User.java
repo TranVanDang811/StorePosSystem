@@ -36,6 +36,7 @@ public class User extends AbstractEntity {
     java.time.LocalDateTime passwordChangedAt;
 
     @ManyToMany
+    @org.hibernate.annotations.BatchSize(size = 50)
     @JoinTable(
             name = "user_role",
             joinColumns = @JoinColumn(name = "user_id"),

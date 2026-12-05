@@ -36,6 +36,7 @@ import com.possystem.backend.product.entity.Product;
 import com.possystem.backend.common.enums.ShiftStatus;
 import com.possystem.backend.product.repository.ProductRepository;
 import com.possystem.backend.shift.repository.ShiftRepository;
+import com.possystem.backend.shift.service.PosTerminalSessionService;
 import com.possystem.backend.user.dto.CustomerHistoryResponse;
 import com.possystem.backend.user.entity.CustomerProfile;
 import com.possystem.backend.user.entity.User;
@@ -79,6 +80,7 @@ import java.util.List;
 @Slf4j
 @Service
 @RequiredArgsConstructor
+@Transactional(readOnly = true)
 @FieldDefaults(level = AccessLevel.PRIVATE, makeFinal = true)
 public class PaymentServiceImpl implements PaymentService {
     PaymentRepository paymentRepository;
@@ -96,6 +98,7 @@ public class PaymentServiceImpl implements PaymentService {
     LoyaltyTransactionRepository loyaltyTransactionRepository;
     CacheInvalidationService cacheInvalidationService;
     PosBusinessMetrics businessMetrics;
+    PosTerminalSessionService posTerminalSessionService;
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
     @Transactional
@@ -274,8 +277,15 @@ public class PaymentServiceImpl implements PaymentService {
             // =========================
 
             String effectiveTerminalId = (request.getTerminalId() != null && !request.getTerminalId().isBlank())
-                    ? request.getTerminalId().trim()
+                    ? request.getTerminalId().trim().toUpperCase()
                     : "POS_1";
+
+            if (posTerminalSessionService != null) {
+                Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+                if (auth != null && auth.isAuthenticated() && auth.getName() != null) {
+                    posTerminalSessionService.assertUsernameCanOperateTerminal(auth.getName(), effectiveTerminalId);
+                }
+            }
 
             Payment payment = Payment.builder()
                     .order(order)
@@ -298,7 +308,8 @@ public class PaymentServiceImpl implements PaymentService {
             payment = paymentRepository.save(payment);
 
             // =========================
-            // Deduct inventory under lock, record StockMovement, and collect InventoryUpdated payloads
+            // Deduct inventory under lock, record StockMovement, and collect
+            // InventoryUpdated payloads
             List<Map<String, Object>> stockEvents = new ArrayList<>();
             for (OrderDetail detail : order.getOrderDetails()) {
                 Product product = lockedProductMap.getOrDefault(detail.getProduct().getId(), detail.getProduct());
@@ -330,6 +341,7 @@ public class PaymentServiceImpl implements PaymentService {
                 stockEvents.add(invPayload);
             }
             order.setStatus(OrderStatus.PAID);
+            order.setTerminalId(effectiveTerminalId);
             orderRepository.save(order);
 
             // Finalize voucher / discount usage on successful payment
@@ -345,7 +357,17 @@ public class PaymentServiceImpl implements PaymentService {
             response.setRemainingPoints(remainingPoints);
             response.setUsedPoints(actualUsedPoints);
 
-            // Transactional Outbox: Emit PaymentCompleted, OrderCompleted, InventoryUpdated, LoyaltyPointsEarned atomically
+            if (orderMapper != null) {
+                OrderResponse orderRes = orderMapper.toResponse(order);
+                if (orderRes != null) {
+                    Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+                    String actorName = (auth != null && auth.getName() != null) ? auth.getName() : "Guest";
+                    response.setInvoiceHtml(ThermalReceiptRenderer.render(response, orderRes, actorName));
+                }
+            }
+
+            // Transactional Outbox: Emit PaymentCompleted, OrderCompleted,
+            // InventoryUpdated, LoyaltyPointsEarned atomically
             if (outboxPublisher != null) {
                 Map<String, Object> paymentPayload = new java.util.LinkedHashMap<>();
                 paymentPayload.put("paymentId", payment.getId());
@@ -453,7 +475,8 @@ public class PaymentServiceImpl implements PaymentService {
                     order.getOrderCode(),
                     failPayload);
         } catch (Exception loggingEx) {
-            log.warn("Could not record PaymentFailed outbox event for order {}: {}", order.getId(), loggingEx.getMessage());
+            log.warn("Could not record PaymentFailed outbox event for order {}: {}", order.getId(),
+                    loggingEx.getMessage());
         }
     }
 
@@ -483,6 +506,19 @@ public class PaymentServiceImpl implements PaymentService {
             String status,
             String method,
             String keyword) {
+        return getPayments(page, size, fromDate, toDate, status, method, keyword, null);
+    }
+
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE')")
+    public Page<PaymentResponse> getPayments(
+            int page,
+            int size,
+            String fromDate,
+            String toDate,
+            String status,
+            String method,
+            String keyword,
+            String terminalId) {
 
         LocalDateTime from = null;
         LocalDateTime to = null;
@@ -505,6 +541,7 @@ public class PaymentServiceImpl implements PaymentService {
             paymentMethod = PaymentMethod.valueOf(method);
         }
 
+        String normalizedTerminal = normalizeTerminalFilter(terminalId);
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, size));
 
         return paymentRepository.filterPayments(
@@ -513,6 +550,7 @@ public class PaymentServiceImpl implements PaymentService {
                 paymentStatus,
                 paymentMethod,
                 keyword,
+                normalizedTerminal,
                 pageable).map(paymentMapper::toPaymentResponse);
     }
 
@@ -523,6 +561,17 @@ public class PaymentServiceImpl implements PaymentService {
             String status,
             String method,
             String keyword) {
+        return getPaymentSummary(fromDate, toDate, status, method, keyword, null);
+    }
+
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE')")
+    public PaymentSummaryResponse getPaymentSummary(
+            String fromDate,
+            String toDate,
+            String status,
+            String method,
+            String keyword,
+            String terminalId) {
         LocalDateTime from = null;
         LocalDateTime to = null;
 
@@ -544,12 +593,14 @@ public class PaymentServiceImpl implements PaymentService {
             paymentMethod = PaymentMethod.valueOf(method);
         }
 
+        String normalizedTerminal = normalizeTerminalFilter(terminalId);
         Object statsObj = paymentRepository.getPaymentSummaryStats(
                 from,
                 to,
                 paymentStatus,
                 paymentMethod,
-                keyword);
+                keyword,
+                normalizedTerminal);
 
         Object[] row = null;
         if (statsObj instanceof Object[]) {
@@ -753,7 +804,7 @@ public class PaymentServiceImpl implements PaymentService {
         String html = ThermalReceiptRenderer.render(paymentRes, orderRes, username);
 
         return ResponseEntity.ok()
-                .contentType(MediaType.TEXT_HTML)
+                .contentType(MediaType.parseMediaType("text/html;charset=UTF-8"))
                 .body(html);
     }
 
@@ -835,6 +886,13 @@ public class PaymentServiceImpl implements PaymentService {
                 .loyaltyPoints(loyaltyPoints)
                 .membershipLevel(membershipLevel)
                 .build();
+    }
+
+    private String normalizeTerminalFilter(String terminalId) {
+        if (terminalId == null || terminalId.isBlank() || "ALL".equalsIgnoreCase(terminalId.trim())) {
+            return null;
+        }
+        return terminalId.trim().toUpperCase(java.util.Locale.ROOT);
     }
 
     private String generateTransactionId() {

@@ -10,6 +10,7 @@ import com.possystem.backend.shift.dto.OpenShiftRequest;
 import com.possystem.backend.shift.dto.ShiftResponse;
 import com.possystem.backend.shift.entity.Shift;
 import com.possystem.backend.shift.repository.ShiftRepository;
+import com.possystem.backend.shift.service.PosTerminalSessionService;
 import com.possystem.backend.user.entity.User;
 import com.possystem.backend.user.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,6 +43,9 @@ class ShiftServiceTest {
 
     @Mock
     private UserService userService;
+
+    @Mock
+    private PosTerminalSessionService posTerminalSessionService;
 
     @InjectMocks
     private ShiftServiceImpl shiftService;
@@ -88,7 +92,34 @@ class ShiftServiceTest {
         assertNotNull(response);
         assertEquals(ShiftStatus.OPEN, response.getStatus());
         assertEquals(BigDecimal.valueOf(1000000), response.getOpeningCash());
+        assertTrue(response.getShiftCode().startsWith("SHIFT-POS1-"));
         verify(shiftRepository, times(1)).save(any(Shift.class));
+    }
+
+    @Test
+    @DisplayName("Unit Test: Mã mở ca POS_2 chứa POS2")
+    void openShift_Pos2_ShiftCodeContainsPos2() {
+        OpenShiftRequest request = OpenShiftRequest.builder()
+                .openingCash(BigDecimal.valueOf(1500000))
+                .terminalId("POS_2")
+                .build();
+
+        when(userService.getCurrentUser()).thenReturn(testUser);
+        when(shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(eq(ShiftStatus.OPEN), eq("POS_2")))
+                .thenReturn(Optional.empty());
+        when(shiftRepository.save(any(Shift.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(shiftMapper.toResponse(any(Shift.class))).thenAnswer(inv -> {
+            Shift s = inv.getArgument(0);
+            return ShiftResponse.builder()
+                    .shiftCode(s.getShiftCode())
+                    .terminalId(s.getTerminalId())
+                    .status(s.getStatus())
+                    .build();
+        });
+
+        ShiftResponse response = shiftService.openShift(request);
+        assertNotNull(response.getShiftCode());
+        assertTrue(response.getShiftCode().startsWith("SHIFT-POS2-"));
     }
 
     @Test
@@ -165,10 +196,87 @@ class ShiftServiceTest {
 
         when(userService.getCurrentUser()).thenReturn(testUser);
         when(shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(eq(ShiftStatus.OPEN), anyString())).thenReturn(Optional.empty());
-        when(shiftRepository.findFirstByStatusOrderByStartTimeDesc(ShiftStatus.OPEN)).thenReturn(Optional.empty());
 
         AppException ex = assertThrows(AppException.class, () -> shiftService.closeShift(request));
         assertEquals(ErrorCode.NO_OPENED_SHIFT, ex.getErrorCode());
         verify(shiftRepository, never()).save(any(Shift.class));
+    }
+
+    @Test
+    @DisplayName("Unit Test: Chặn tài khoản thứ 2 lấy hoặc đóng ca nếu tài khoản khác đang giữ phiên quầy POS")
+    void getCurrentShiftAndCloseShift_DifferentUserSameTerminal_ThrowsOccupied() {
+        com.possystem.backend.user.entity.User otherCashier = new com.possystem.backend.user.entity.User();
+        otherCashier.setId("user-999");
+        otherCashier.setUsername("cashier_other");
+        otherCashier.setFullName("Thu ngan khac");
+        otherCashier.setRoles(java.util.Collections.emptySet());
+
+        when(userService.getCurrentUser()).thenReturn(otherCashier);
+        doThrow(new AppException(ErrorCode.POS_TERMINAL_OCCUPIED))
+                .when(posTerminalSessionService).assertUserCanOperateTerminal(otherCashier, "POS_1");
+
+        AppException getEx = assertThrows(AppException.class, () -> shiftService.getCurrentShift("POS_1"));
+        assertEquals(ErrorCode.POS_TERMINAL_OCCUPIED, getEx.getErrorCode());
+
+        Shift openShift = new Shift();
+        openShift.setStatus(ShiftStatus.OPEN);
+        openShift.setTerminalId("POS_1");
+        openShift.setShiftCode("CA-LOCKED");
+        openShift.setOpenedBy(testUser);
+        when(shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(ShiftStatus.OPEN, "POS_1"))
+                .thenReturn(Optional.of(openShift));
+
+        CloseShiftRequest closeRequest = CloseShiftRequest.builder().terminalId("POS_1").build();
+        AppException closeEx = assertThrows(AppException.class, () -> shiftService.closeShift(closeRequest));
+        assertEquals(ErrorCode.POS_TERMINAL_OCCUPIED, closeEx.getErrorCode());
+    }
+
+    @Test
+    @DisplayName("Unit Test: Cho phép tài khoản thứ 2 tiếp quản và đóng ca khi tài khoản mở ca đã đăng xuất")
+    void getCurrentShiftAndCloseShift_AfterOpenerLogout_AllowsSecondCashierTakeover() {
+        com.possystem.backend.user.entity.User secondCashier = new com.possystem.backend.user.entity.User();
+        secondCashier.setId("user-222");
+        secondCashier.setUsername("cashier02");
+        secondCashier.setFullName("Thu ngan 2");
+        secondCashier.setRoles(java.util.Collections.emptySet());
+
+        Shift openShift = Shift.builder()
+                .shiftCode("SHIFT-POS1-20261204-150000")
+                .terminalId("POS_1")
+                .status(ShiftStatus.OPEN)
+                .startTime(LocalDateTime.now().minusHours(2))
+                .openingCash(BigDecimal.valueOf(1000000))
+                .openedBy(testUser)
+                .build();
+
+        when(userService.getCurrentUser()).thenReturn(secondCashier);
+        doNothing().when(posTerminalSessionService).assertUserCanOperateTerminal(secondCashier, "POS_1");
+        when(shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(ShiftStatus.OPEN, "POS_1"))
+                .thenReturn(Optional.of(openShift));
+        when(shiftMapper.toResponse(any(Shift.class))).thenAnswer(inv -> {
+            Shift s = inv.getArgument(0);
+            return ShiftResponse.builder()
+                    .shiftCode(s.getShiftCode())
+                    .terminalId(s.getTerminalId())
+                    .status(s.getStatus())
+                    .openedByName(s.getOpenedBy() != null ? s.getOpenedBy().getFullName() : null)
+                    .closedByName(s.getClosedBy() != null ? s.getClosedBy().getFullName() : null)
+                    .build();
+        });
+
+        ShiftResponse current = shiftService.getCurrentShift("POS_1");
+        assertNotNull(current);
+        assertEquals("SHIFT-POS1-20261204-150000", current.getShiftCode());
+
+        when(paymentRepository.sumCashByShiftAndTerminal(any(), any(), eq("POS_1"))).thenReturn(BigDecimal.ZERO);
+        when(paymentRepository.sumCashRefundsByTerminal(any(), any(), eq("POS_1"))).thenReturn(BigDecimal.ZERO);
+        when(paymentRepository.countPaidOrdersByTerminal(any(), any(), eq("POS_1"))).thenReturn(0L);
+        when(paymentRepository.countCustomersByTerminal(any(), any(), eq("POS_1"))).thenReturn(0L);
+        when(shiftRepository.save(any(Shift.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        CloseShiftRequest closeRequest = CloseShiftRequest.builder().terminalId("POS_1").note500k(2L).build();
+        ShiftResponse closed = shiftService.closeShift(closeRequest);
+        assertEquals(ShiftStatus.CLOSED, closed.getStatus());
+        assertEquals("Thu ngan 2", closed.getClosedByName());
     }
 }

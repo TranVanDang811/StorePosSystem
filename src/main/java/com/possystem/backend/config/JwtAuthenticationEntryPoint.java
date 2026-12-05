@@ -33,7 +33,7 @@ public class JwtAuthenticationEntryPoint implements AuthenticationEntryPoint {
 
         ApiResponse<?> apiResponse = ApiResponse.error(
                 errorCode.getCode(),
-                "Token is invalid or expired"
+                "Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại."
         );
 
         objectMapper.writeValue(response.getWriter(), apiResponse);

@@ -40,4 +40,5 @@ public class PaymentResponse {
     BigDecimal changeAmount;
     String idempotencyKey;
     String terminalId;
+    String invoiceHtml;
 }

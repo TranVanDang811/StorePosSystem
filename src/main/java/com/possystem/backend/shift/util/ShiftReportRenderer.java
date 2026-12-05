@@ -109,7 +109,7 @@ public final class ShiftReportRenderer {
                 </html>
                 """.formatted(
                 r.getShiftCode(),
-                r.getTerminalId() != null ? r.getTerminalId() : "POS 1",
+                formatTerminalLabel(r.getTerminalId()),
                 formatDateTime(r.getStartTime()),
                 formatDateTime(r.getEndTime()),
                 r.getOpenedByName() != null ? r.getOpenedByName() : "",
@@ -124,6 +124,14 @@ public final class ShiftReportRenderer {
                 r.getTotalOrdersPaid(),
                 r.getTotalCustomers()
         );
+    }
+
+    private static String formatTerminalLabel(String terminalId) {
+        if (terminalId == null || terminalId.isBlank()) return "POS 1";
+        String upper = terminalId.trim().toUpperCase(java.util.Locale.ROOT);
+        if (upper.equals("POS_1") || upper.equals("POS1")) return "POS 1";
+        if (upper.equals("POS_2") || upper.equals("POS2")) return "POS 2";
+        return upper;
     }
 
     private static String formatDateTime(LocalDateTime dateTime) {

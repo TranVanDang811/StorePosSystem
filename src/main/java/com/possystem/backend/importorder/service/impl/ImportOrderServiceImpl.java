@@ -63,12 +63,33 @@ public class ImportOrderServiceImpl implements ImportOrderService {
     OutboxPublisher outboxPublisher;
     PosBusinessMetrics businessMetrics;
 
+    private void validateDetailRequests(List<ImportOrderDetailRequest> detailRequests) {
+        if (detailRequests == null || detailRequests.isEmpty()) {
+            throw new IllegalArgumentException("Đơn nhập hàng phải có ít nhất một sản phẩm.");
+        }
+        long distinctCount = detailRequests.stream()
+                .map(ImportOrderDetailRequest::getProductId)
+                .distinct()
+                .count();
+        if (distinctCount < detailRequests.size()) {
+            throw new IllegalArgumentException("Không được chọn trùng cùng một sản phẩm trong một phiếu nhập.");
+        }
+    }
+
+    private void validateProductBelongsToSupplier(Product product, String supplierId) {
+        if (product.getSupplier() == null || !product.getSupplier().getId().equals(supplierId)) {
+            throw new AppException(ErrorCode.PRODUCT_NOT_BELONG_TO_SUPPLIER,
+                    product.getName() + " không thuộc nhà cung cấp này");
+        }
+        if (product.getStatus() == ProductStatus.DISCONTINUED) {
+            throw new IllegalStateException("Sản phẩm '" + product.getName() + "' đã ngừng kinh doanh, không thể nhập hàng.");
+        }
+    }
+
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
     @Transactional
     public ImportOrderResponse createImportOrder(ImportOrderCreateRequest request) {
-        if (request.getImportDetails() == null || request.getImportDetails().isEmpty()) {
-            throw new IllegalArgumentException("Đơn nhập hàng phải có ít nhất một sản phẩm.");
-        }
+        validateDetailRequests(request.getImportDetails());
 
         try {
             Supplier supplier = supplierRepository.findById(request.getSupplierId())
@@ -99,10 +120,7 @@ public class ImportOrderServiceImpl implements ImportOrderService {
                     throw new AppException(ErrorCode.PRODUCT_NOT_FOUND, d.getProductId());
                 }
 
-                if (product.getSupplier() == null || !product.getSupplier().getId().equals(request.getSupplierId())) {
-                    throw new AppException(ErrorCode.PRODUCT_NOT_BELONG_TO_SUPPLIER,
-                            product.getName() + " không thuộc nhà cung cấp này");
-                }
+                validateProductBelongsToSupplier(product, request.getSupplierId());
 
                 ImportOrderDetail detail = new ImportOrderDetail();
                 detail.setImportOrder(order);
@@ -127,7 +145,7 @@ public class ImportOrderServiceImpl implements ImportOrderService {
             ImportOrder savedOrder = importOrderRepository.save(order);
 
             ImportOrder fullOrder = importOrderRepository.findByIdWithDetails(savedOrder.getId())
-                    .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_EXISTED));
+                    .orElseThrow(() -> new AppException(ErrorCode.IMPORT_ORDER_NOT_FOUND));
 
             if (cacheInvalidationService != null) {
                 cacheInvalidationService.evictReportCaches();
@@ -143,6 +161,8 @@ public class ImportOrderServiceImpl implements ImportOrderService {
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
     @Transactional
     public ImportOrderResponse updateImportOrder(String orderId, ImportOrderUpdateRequest request) {
+        validateDetailRequests(request.getImportDetails());
+
         ImportOrder order = importOrderRepository.findByIdWithDetails(orderId)
                 .orElseThrow(() -> new AppException(ErrorCode.IMPORT_ORDER_NOT_FOUND, orderId));
 
@@ -169,6 +189,8 @@ public class ImportOrderServiceImpl implements ImportOrderService {
                 : productRepository.findAllById(missingProductIds).stream()
                         .collect(Collectors.toMap(Product::getId, p -> p));
 
+        String orderSupplierId = order.getSupplier() != null ? order.getSupplier().getId() : null;
+
         for (ImportOrderDetailRequest d : request.getImportDetails()) {
             ImportOrderDetail detail = detailMap.get(d.getProductId());
             if (detail != null) {
@@ -181,6 +203,10 @@ public class ImportOrderServiceImpl implements ImportOrderService {
                 }
                 if (product == null) {
                     throw new AppException(ErrorCode.PRODUCT_NOT_FOUND, d.getProductId());
+                }
+
+                if (orderSupplierId != null) {
+                    validateProductBelongsToSupplier(product, orderSupplierId);
                 }
 
                 ImportOrderDetail newDetail = new ImportOrderDetail();
@@ -213,27 +239,113 @@ public class ImportOrderServiceImpl implements ImportOrderService {
         order.setTotalQuantity(totalQuantity);
 
         ImportOrder saved = importOrderRepository.save(order);
+        if (cacheInvalidationService != null) {
+            cacheInvalidationService.evictReportCaches();
+        }
         return importOrderMapper.toResponse(saved);
     }
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @Transactional(readOnly = true)
     public ImportOrderStatisticResponse getStatistics(LocalDate from, LocalDate to) {
         LocalDateTime fromDateTime = from.atStartOfDay();
         LocalDateTime toDateTime = to.atTime(23, 59, 59);
 
         Object[] result = (Object[]) importOrderRepository.getStatisticsBetween(fromDateTime, toDateTime);
 
-        long totalOrders = result[0] != null ? ((Number) result[0]).longValue() : 0L;
-        long totalProducts = result[1] != null ? ((Number) result[1]).longValue() : 0L;
-        BigDecimal totalAmount = result[2] != null ? (BigDecimal) result[2] : BigDecimal.ZERO;
+        long totalOrders = result != null && result[0] != null ? ((Number) result[0]).longValue() : 0L;
+        long totalProducts = result != null && result[1] != null ? ((Number) result[1]).longValue() : 0L;
+        BigDecimal totalAmount = result != null && result[2] != null ? toBigDecimal(result[2]) : BigDecimal.ZERO;
 
         return new ImportOrderStatisticResponse(totalOrders, totalProducts, totalAmount);
     }
 
     @Override
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @Transactional(readOnly = true)
+    public ImportOrderSummaryResponse getSummary() {
+        long draftCount = importOrderRepository.countByStatus(ImportStatus.DRAFT);
+        long receivingCount = importOrderRepository.countByStatus(ImportStatus.RECEIVING);
+        long partiallyImportedCount = importOrderRepository.countByStatus(ImportStatus.PARTIALLY_IMPORTED);
+        long overdueCount = importOrderRepository.countOverdueImportOrders(LocalDateTime.now().minusDays(3));
+
+        long importedCount = importOrderRepository.countByStatus(ImportStatus.IMPORTED);
+        long cancelledCount = importOrderRepository.countByStatus(ImportStatus.CANCELLED);
+
+        Object[] confirmedTotals = (Object[]) importOrderRepository.getConfirmedTotals();
+        long totalConfirmedItems = confirmedTotals != null && confirmedTotals[0] != null
+                ? ((Number) confirmedTotals[0]).longValue() : 0L;
+        BigDecimal totalConfirmedAmount = confirmedTotals != null && confirmedTotals[1] != null
+                ? toBigDecimal(confirmedTotals[1]) : BigDecimal.ZERO;
+
+        return ImportOrderSummaryResponse.builder()
+                .totalPending(draftCount + receivingCount + partiallyImportedCount)
+                .draftCount(draftCount)
+                .receivingCount(receivingCount)
+                .partiallyImportedCount(partiallyImportedCount)
+                .overdueCount(overdueCount)
+                .totalConfirmed(importedCount + cancelledCount)
+                .importedCount(importedCount)
+                .cancelledCount(cancelledCount)
+                .totalConfirmedItems(totalConfirmedItems)
+                .totalConfirmedAmount(totalConfirmedAmount)
+                .build();
+    }
+
+    private BigDecimal toBigDecimal(Object val) {
+        if (val instanceof BigDecimal bd) {
+            return bd;
+        }
+        if (val instanceof Number n) {
+            return BigDecimal.valueOf(n.doubleValue());
+        }
+        return BigDecimal.ZERO;
+    }
+
+    @Override
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @Transactional
+    public ImportOrderResponse receiveAllDetails(String orderId) {
+        ImportOrder order = importOrderRepository.findByIdWithDetails(orderId)
+                .orElseThrow(() -> new AppException(ErrorCode.IMPORT_ORDER_NOT_FOUND));
+
+        if (order.getStatus() == ImportStatus.IMPORTED) {
+            throw new IllegalStateException("Đơn nhập hàng đã hoàn thành, không thể thay đổi số lượng thực nhận.");
+        }
+        if (order.getStatus() == ImportStatus.CANCELLED) {
+            throw new IllegalStateException("Đơn nhập hàng đã bị hủy.");
+        }
+
+        for (ImportOrderDetail detail : order.getImportDetails()) {
+            if (detail.getReceivedQuantity() < detail.getQuantity()) {
+                detail.setReceivedQuantity(detail.getQuantity());
+            }
+        }
+
+        if (order.getStatus() == ImportStatus.DRAFT && order.getTotalReceivedQuantity() > 0) {
+            order.setStatus(ImportStatus.RECEIVING);
+        }
+
+        order.setImportUpdateDate(LocalDateTime.now());
+        ImportOrder saved = importOrderRepository.save(order);
+        return importOrderMapper.toResponse(saved);
+    }
+
+    @Override
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
     @Transactional
     public ImportOrderResponse confirmAndFinalize(String orderId) {
+        return finalizeOrderInternal(orderId, false);
+    }
+
+    @Override
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @Transactional
+    public ImportOrderResponse confirmAndFinalize(String orderId, boolean receiveAll) {
+        return finalizeOrderInternal(orderId, receiveAll);
+    }
+
+    private ImportOrderResponse finalizeOrderInternal(String orderId, boolean receiveAll) {
         ImportOrder order = importOrderRepository.findByIdWithDetails(orderId)
                 .orElseThrow(() -> new AppException(ErrorCode.IMPORT_ORDER_NOT_FOUND));
 
@@ -242,6 +354,14 @@ public class ImportOrderServiceImpl implements ImportOrderService {
         }
         if (order.getStatus() == ImportStatus.CANCELLED) {
             throw new IllegalStateException("Đơn nhập hàng này đã bị hủy, không thể nhập kho.");
+        }
+
+        if (receiveAll) {
+            for (ImportOrderDetail detail : order.getImportDetails()) {
+                if (detail.getReceivedQuantity() < detail.getQuantity()) {
+                    detail.setReceivedQuantity(detail.getQuantity());
+                }
+            }
         }
 
         boolean isOverdue = order.isOverdue();
@@ -269,6 +389,8 @@ public class ImportOrderServiceImpl implements ImportOrderService {
             return res;
         }
 
+        boolean hasNewStockDelta = false;
+
         // Cập nhật tồn kho và giá vốn bình quân gia quyền qua domain method trên Product
         for (ImportOrderDetail detail : order.getImportDetails()) {
             int received = detail.getReceivedQuantity();
@@ -276,6 +398,7 @@ public class ImportOrderServiceImpl implements ImportOrderService {
             int delta = received - confirmed;
 
             if (delta > 0) {
+                hasNewStockDelta = true;
                 Product product = detail.getProduct();
                 int beforeStock = product.getStock();
                 product.updateMovingAverageCost(delta, detail.getImportPrice());
@@ -317,6 +440,10 @@ public class ImportOrderServiceImpl implements ImportOrderService {
                     businessMetrics.recordInventoryAdjustment("IMPORT", delta);
                 }
             }
+        }
+
+        if (!hasNewStockDelta && !isOverdue) {
+            throw new IllegalStateException("Chưa có số lượng thực nhận mới để nhập kho. Vui lòng cập nhật SL thực nhận hoặc đợi quá hạn để chốt thiếu.");
         }
 
         order.setConfirmStatus(ConfirmStatus.CONFIRMED);
@@ -366,6 +493,7 @@ public class ImportOrderServiceImpl implements ImportOrderService {
     }
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @Transactional(readOnly = true)
     public Page<ImportOrderResponse> getImportOrders(
             String scope,
             String status,
@@ -387,7 +515,7 @@ public class ImportOrderServiceImpl implements ImportOrderService {
         LocalDateTime toDateTime = toDate != null ? toDate.atTime(23, 59, 59) : null;
 
         Sort sort = Sort.by("importDate");
-        sort = "DESC".equalsIgnoreCase(sortByImportDate) ? sort.descending() : sort.ascending();
+        sort = "ASC".equalsIgnoreCase(sortByImportDate) ? sort.ascending() : sort.descending();
 
         Pageable pageable = PageRequest.of(page, size, sort);
 
@@ -404,8 +532,9 @@ public class ImportOrderServiceImpl implements ImportOrderService {
     }
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @Transactional(readOnly = true)
     public ImportOrderResponse getById(String id) {
-        ImportOrder order = importOrderRepository.findById(id)
+        ImportOrder order = importOrderRepository.findByIdWithDetails(id)
                 .orElseThrow(() -> new AppException(ErrorCode.IMPORT_ORDER_NOT_FOUND));
         return importOrderMapper.toResponse(order);
     }
@@ -427,6 +556,7 @@ public class ImportOrderServiceImpl implements ImportOrderService {
     }
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @Transactional(readOnly = true)
     public Page<ImportOrderDetailResponse> getImportOrderDetails(
             String orderId,
             int page,
@@ -444,6 +574,7 @@ public class ImportOrderServiceImpl implements ImportOrderService {
     }
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @Transactional(readOnly = true)
     public ImportOrderDetailResponse getImportOrderDetail(
             String orderId,
             String detailId) {
@@ -458,6 +589,7 @@ public class ImportOrderServiceImpl implements ImportOrderService {
     }
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @Transactional(readOnly = true)
     public ByteArrayInputStream exportImportOrdersToExcel(String scope) {
         List<ImportOrder> orders;
         if ("CONFIRMED".equalsIgnoreCase(scope)) {
@@ -465,7 +597,7 @@ public class ImportOrderServiceImpl implements ImportOrderService {
         } else if ("PENDING".equalsIgnoreCase(scope)) {
             orders = importOrderRepository.findByStatusIn(List.of(ImportStatus.DRAFT, ImportStatus.RECEIVING, ImportStatus.PARTIALLY_IMPORTED));
         } else {
-            orders = importOrderRepository.findAll();
+            orders = importOrderRepository.findAllForExport();
         }
         return ImportOrderExcelExporter.exportToExcel(orders);
     }
@@ -495,14 +627,18 @@ public class ImportOrderServiceImpl implements ImportOrderService {
         if (receivedQuantity < 0) {
             throw new IllegalArgumentException("Số lượng nhận không được là số âm.");
         }
+        if (receivedQuantity < detail.getConfirmedQuantity()) {
+            throw new IllegalArgumentException(
+                    "Số lượng thực nhận không được nhỏ hơn số lượng đã nhập kho (" + detail.getConfirmedQuantity() + ").");
+        }
         if (receivedQuantity > detail.getQuantity()) {
             throw new IllegalArgumentException("Số lượng nhận vượt quá số lượng đặt hàng.");
         }
 
         detail.setReceivedQuantity(receivedQuantity);
 
-        // Chuyển trạng thái sang RECEIVING nếu đang là DRAFT
-        if (order.getStatus() == ImportStatus.DRAFT) {
+        // Chuyển trạng thái sang RECEIVING nếu đang là DRAFT và đã có số lượng nhận > 0
+        if (order.getStatus() == ImportStatus.DRAFT && receivedQuantity > 0) {
             order.setStatus(ImportStatus.RECEIVING);
         }
 

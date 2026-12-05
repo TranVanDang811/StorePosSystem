@@ -5,6 +5,7 @@ import com.possystem.backend.common.enums.PaymentStatus;
 import com.possystem.backend.payment.entity.Payment;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -150,6 +151,7 @@ AND (:terminalId IS NULL OR p.terminalId = :terminalId)
 """)
     BigDecimal sumCashRefundsByTerminal(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end, @Param("terminalId") String terminalId);
 
+    @EntityGraph(attributePaths = {"order", "user", "user.customerProfile", "user.employeeProfile"})
     @Query("""
 SELECT p FROM Payment p
 LEFT JOIN p.user u
@@ -159,6 +161,7 @@ WHERE
 AND (:toDate IS NULL OR p.paymentDate <= :toDate)
 AND (:status IS NULL OR p.status = :status)
 AND (:method IS NULL OR p.method = :method)
+AND (:terminalId IS NULL OR p.terminalId = :terminalId)
 AND (
     :keyword IS NULL OR
     LOWER(p.id) LIKE LOWER(CONCAT('%', :keyword, '%')) OR
@@ -175,6 +178,7 @@ ORDER BY p.paymentDate DESC
             @Param("status") PaymentStatus status,
             @Param("method") PaymentMethod method,
             @Param("keyword") String keyword,
+            @Param("terminalId") String terminalId,
             Pageable pageable
     );
 
@@ -193,6 +197,7 @@ WHERE
 AND (:toDate IS NULL OR p.paymentDate <= :toDate)
 AND (:status IS NULL OR p.status = :status)
 AND (:method IS NULL OR p.method = :method)
+AND (:terminalId IS NULL OR p.terminalId = :terminalId)
 AND (
     :keyword IS NULL OR
     LOWER(p.id) LIKE LOWER(CONCAT('%', :keyword, '%')) OR
@@ -207,9 +212,11 @@ AND (
             @Param("toDate") LocalDateTime toDate,
             @Param("status") PaymentStatus status,
             @Param("method") PaymentMethod method,
-            @Param("keyword") String keyword
+            @Param("keyword") String keyword,
+            @Param("terminalId") String terminalId
     );
 
+    @EntityGraph(attributePaths = {"order", "user", "user.customerProfile", "user.employeeProfile"})
     @Query("""
         SELECT p FROM Payment p
         WHERE p.user.id = :userId

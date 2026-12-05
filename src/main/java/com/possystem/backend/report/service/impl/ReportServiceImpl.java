@@ -265,6 +265,9 @@ public class ReportServiceImpl implements ReportService {
 
             com.possystem.backend.payment.entity.Payment p = paymentByOrderId.get(o.getId());
             String paymentMethod = p != null && p.getMethod() != null ? p.getMethod().name() : null;
+            String terminalId = (p != null && p.getTerminalId() != null && !p.getTerminalId().isBlank())
+                    ? p.getTerminalId()
+                    : o.getTerminalId();
             String cashierName = null;
             if (p != null && p.getUser() != null) {
                 cashierName = p.getUser().getFullName() != null && !p.getUser().getFullName().isBlank()
@@ -282,6 +285,7 @@ public class ReportServiceImpl implements ReportService {
                     .totalItems(totalItems)
                     .paymentMethod(paymentMethod)
                     .cashierName(cashierName)
+                    .terminalId(terminalId)
                     .build());
         }
 

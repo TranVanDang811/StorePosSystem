@@ -53,7 +53,7 @@ public class CategoryServiceImpl implements CategoryService {
             category.setName(category.getName().trim());
         }
         if (request.getPrefixCode() != null && !request.getPrefixCode().isBlank()) {
-            category.setPrefixCode(request.getPrefixCode().trim());
+            category.setPrefixCode(validateAndResolveManualPrefix(request.getPrefixCode(), category.getName(), null));
         } else {
             category.setPrefixCode(calculateNextCategoryPrefix(category.getName()));
         }
@@ -90,7 +90,9 @@ public class CategoryServiceImpl implements CategoryService {
         }
 
         if (request.getPrefixCode() != null && !request.getPrefixCode().isBlank()) {
-            category.setPrefixCode(request.getPrefixCode().trim());
+            category.setPrefixCode(validateAndResolveManualPrefix(request.getPrefixCode(), category.getName(), category.getId()));
+        } else if (category.getPrefixCode() == null || category.getPrefixCode().isBlank()) {
+            category.setPrefixCode(calculateNextCategoryPrefix(category.getName()));
         }
 
         Category saved = categoryRepository.save(category);
@@ -217,31 +219,60 @@ public class CategoryServiceImpl implements CategoryService {
 
     @Override
     public String getEffectivePrefix(Category category) {
-        if (category == null) return "10";
+        if (category == null) return "11";
         if (category.getPrefixCode() != null && !category.getPrefixCode().isBlank()) {
             return category.getPrefixCode().trim();
         }
         if (isIngredientCategory(category.getName())) {
             return "99";
         }
-        // If cat-10, cat-20, cat-30 in id
+        // If cat-11, cat-12, cat-99 in id
         if (category.getId() != null && category.getId().startsWith("cat-")) {
             String suffix = category.getId().replace("cat-", "");
-            if (suffix.matches("^\\d+$")) {
+            if (suffix.matches("^\\d{2}$")) {
                 return suffix;
             }
         }
-        // Fallback: order all non-ingredient categories by createdAt/id
+        // Fallback: order all non-ingredient categories starting from 11
         java.util.List<Category> all = categoryRepository.findAll(org.springframework.data.domain.Sort.by("createdAt").ascending());
         int index = 0;
         for (Category c : all) {
             if (isIngredientCategory(c.getName())) continue;
             if (c.getId() != null && c.getId().equals(category.getId())) {
-                return String.format("%02d", 10 + index);
+                return String.format("%02d", 11 + index);
             }
             index++;
         }
-        return "10";
+        return "11";
+    }
+
+    private String validateAndResolveManualPrefix(String rawPrefix, String categoryName, String currentCategoryId) {
+        String prefix = rawPrefix.trim();
+        if (!prefix.matches("^\\d{2}$")) {
+            throw new AppException(ErrorCode.INVALID_REQUEST,
+                    "Mã tiền tố danh mục phải gồm đúng 2 chữ số (VD: 11, 12... hoặc 99 cho Nguyên liệu)");
+        }
+        if (isIngredientCategory(categoryName)) {
+            if (!"99".equals(prefix)) {
+                throw new AppException(ErrorCode.INVALID_REQUEST,
+                        "Danh mục Nguyên liệu phải sử dụng mã tiền tố 99");
+            }
+            return "99";
+        }
+        if ("99".equals(prefix)) {
+            throw new AppException(ErrorCode.INVALID_REQUEST,
+                    "Mã tiền tố 99 chỉ dành riêng cho danh mục Nguyên liệu");
+        }
+        for (Category c : categoryRepository.findAll()) {
+            if (currentCategoryId != null && currentCategoryId.equals(c.getId())) {
+                continue;
+            }
+            if (prefix.equals(c.getPrefixCode())) {
+                throw new AppException(ErrorCode.INVALID_REQUEST,
+                        "Mã tiền tố '" + prefix + "' đã được sử dụng cho danh mục '" + c.getName() + "'");
+            }
+        }
+        return prefix;
     }
 
     private String calculateNextCategoryPrefix(String categoryName) {
@@ -255,7 +286,7 @@ public class CategoryServiceImpl implements CategoryService {
                 used.add(c.getPrefixCode());
             }
         }
-        for (int i = 10; i <= 98; i++) {
+        for (int i = 11; i <= 98; i++) {
             String code = String.format("%02d", i);
             if (!used.contains(code)) {
                 return code;

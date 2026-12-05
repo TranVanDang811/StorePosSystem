@@ -14,7 +14,9 @@ public class ImportOrderDetailResponse {
     String id;
 
     String productId;
+    String productCode;
     String productName;
+    String unit;
 
     int quantity;
     int receivedQuantity;
@@ -22,4 +24,5 @@ public class ImportOrderDetailResponse {
 
     BigDecimal importPrice;
     BigDecimal lineTotal;
+    BigDecimal actualLineTotal;
 }

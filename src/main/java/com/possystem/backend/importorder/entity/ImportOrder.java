@@ -6,6 +6,7 @@ import com.possystem.backend.supplier.entity.Supplier;
 import jakarta.persistence.*;
 import lombok.*;
 import lombok.experimental.FieldDefaults;
+import org.hibernate.annotations.BatchSize;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -41,6 +42,7 @@ public class ImportOrder {
     @Enumerated(EnumType.STRING)
     ConfirmStatus confirmStatus;
 
+    @BatchSize(size = 50)
     @OneToMany(mappedBy = "importOrder", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     List<ImportOrderDetail> importDetails = new ArrayList<>();
 
@@ -54,6 +56,25 @@ public class ImportOrder {
         return importDetails.stream()
                 .mapToInt(ImportOrderDetail::getReceivedQuantity)
                 .sum();
+    }
+
+    @Transient
+    public int getTotalConfirmedQuantity() {
+        if (importDetails == null) return 0;
+        return importDetails.stream()
+                .mapToInt(ImportOrderDetail::getConfirmedQuantity)
+                .sum();
+    }
+
+    @Transient
+    public BigDecimal getActualTotalPrice() {
+        if (importDetails == null) return BigDecimal.ZERO;
+        return importDetails.stream()
+                .map(d -> {
+                    BigDecimal price = d.getImportPrice() != null ? d.getImportPrice() : BigDecimal.ZERO;
+                    return price.multiply(BigDecimal.valueOf(d.getConfirmedQuantity()));
+                })
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     @Transient

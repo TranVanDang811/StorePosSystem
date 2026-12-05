@@ -10,7 +10,10 @@ public interface ImportOrderService {
     ImportOrderResponse createImportOrder(ImportOrderCreateRequest request);
     ImportOrderResponse updateImportOrder(String orderId, ImportOrderUpdateRequest request);
     ImportOrderStatisticResponse getStatistics(LocalDate from, LocalDate to);
+    ImportOrderSummaryResponse getSummary();
     ImportOrderResponse confirmAndFinalize(String orderId);
+    ImportOrderResponse confirmAndFinalize(String orderId, boolean receiveAll);
+    ImportOrderResponse receiveAllDetails(String orderId);
     ImportOrderResponse cancelImportOrder(String orderId);
     Page<ImportOrderResponse> getImportOrders(
             String scope,

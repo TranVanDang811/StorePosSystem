@@ -30,171 +30,179 @@ import java.time.LocalDate;
 @FieldDefaults(level = AccessLevel.PRIVATE, makeFinal = true)
 @Tag(name = "Import Orders", description = "APIs for managing import orders (warehouse receipts)")
 public class ImportOrderController {
-    ImportOrderService importOrderService;
+        ImportOrderService importOrderService;
 
-    // Create new receipt
-    @Operation(summary = "Create new import order", description = "Create a new import order with detailed product items.")
-    @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
-    ApiResponse<ImportOrderResponse> createImportOrder(@RequestBody @Valid ImportOrderCreateRequest request) {
-        return ApiResponse.<ImportOrderResponse>builder()
-                .result(importOrderService.createImportOrder(request))
-                .build();
-    }
-    @Operation(summary = "Update import order", description = "Update import order details (only allowed if status is DRAFT).")
-    @PutMapping("/{orderId}")
-    ApiResponse<ImportOrderResponse> updateImportOrder(
-            @PathVariable String orderId,
-            @RequestBody @Valid ImportOrderUpdateRequest request) {
-        return ApiResponse.<ImportOrderResponse>builder()
-                .result(importOrderService.updateImportOrder(orderId, request))
-                .build();
-    }
+        // Create new receipt
+        @Operation(summary = "Create new import order", description = "Create a new import order with detailed product items.")
+        @PostMapping
+        @ResponseStatus(HttpStatus.CREATED)
+        ApiResponse<ImportOrderResponse> createImportOrder(@RequestBody @Valid ImportOrderCreateRequest request) {
+                return ApiResponse.<ImportOrderResponse>builder()
+                                .result(importOrderService.createImportOrder(request))
+                                .build();
+        }
 
-    @Operation(summary = "Get import statistics", description = "Get total import amount and quantities within a specific date range.")
-    @GetMapping("/statistics")
-    @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE')")
-    ApiResponse<ImportOrderStatisticResponse> getImportStatistics(
-            @RequestParam("from") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam("to") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to
-    ) {
-        return ApiResponse.<ImportOrderStatisticResponse>builder()
-                .result(importOrderService.getStatistics(from, to))
-                .build();
-    }
-    @Operation(summary = "Confirm and finalize import order", description = "Finalize import receipt, increment warehouse stock, and update moving average cost.")
-    @PutMapping("/{id}/confirm-finalize")
-    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
-    public ApiResponse<ImportOrderResponse> confirmAndFinalize(
-            @PathVariable String id) {
+        @Operation(summary = "Update import order", description = "Update import order details (only allowed if status is DRAFT).")
+        @PutMapping("/{orderId}")
+        ApiResponse<ImportOrderResponse> updateImportOrder(
+                        @PathVariable String orderId,
+                        @RequestBody @Valid ImportOrderUpdateRequest request) {
+                return ApiResponse.<ImportOrderResponse>builder()
+                                .result(importOrderService.updateImportOrder(orderId, request))
+                                .build();
+        }
 
-        return ApiResponse.<ImportOrderResponse>builder()
-                .result(importOrderService.confirmAndFinalize(id))
-                .message("Import order confirmed and finalized successfully")
-                .build();
-    }
+        @Operation(summary = "Get import statistics", description = "Get total import amount and quantities within a specific date range.")
+        @GetMapping("/statistics")
+        @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+        ApiResponse<ImportOrderStatisticResponse> getImportStatistics(
+                        @RequestParam("from") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+                        @RequestParam("to") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+                return ApiResponse.<ImportOrderStatisticResponse>builder()
+                                .result(importOrderService.getStatistics(from, to))
+                                .build();
+        }
 
-    @Operation(summary = "Cancel import order", description = "Cancel an import order (only allowed if not fully imported).")
-    @PutMapping("/{id}/cancel")
-    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
-    public ApiResponse<ImportOrderResponse> cancelImportOrder(
-            @PathVariable String id) {
+        @Operation(summary = "Get import orders summary", description = "Get global KPI counts and confirmed totals across all import orders.")
+        @GetMapping("/summary")
+        @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+        ApiResponse<ImportOrderSummaryResponse> getImportSummary() {
+                return ApiResponse.success(importOrderService.getSummary());
+        }
 
-        return ApiResponse.<ImportOrderResponse>builder()
-                .result(importOrderService.cancelImportOrder(id))
-                .message("Import order cancelled successfully")
-                .build();
-    }
+        @Operation(summary = "Mark all items in an import order as fully received")
+        @PutMapping("/{id}/receive-all")
+        @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+        public ApiResponse<ImportOrderResponse> receiveAll(@PathVariable String id) {
+                return ApiResponse.<ImportOrderResponse>builder()
+                                .result(importOrderService.receiveAllDetails(id))
+                                .message("Marked all import order items as received")
+                                .build();
+        }
 
+        @Operation(summary = "Confirm and finalize import order", description = "Finalize import receipt, increment warehouse stock, and update moving average cost.")
+        @PutMapping("/{id}/confirm-finalize")
+        @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+        public ApiResponse<ImportOrderResponse> confirmAndFinalize(
+                        @PathVariable String id,
+                        @RequestParam(defaultValue = "false") boolean receiveAll) {
 
-    @Operation(summary = "Get list of import orders", description = "Retrieve paginated list of import orders with optional filters by supplier name, status, scope (PENDING or CONFIRMED), and date sorting.")
-    @GetMapping
-    public ApiResponse<Page<ImportOrderResponse>> getImportOrders(
-            @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "10") int size,
-            @RequestParam(required = false) String scope,
-            @RequestParam(required = false) String supplierName,
-            @RequestParam(required = false) ImportStatus status,
-            @RequestParam(required = false) String sortByImportDate,
+                return ApiResponse.<ImportOrderResponse>builder()
+                                .result(importOrderService.confirmAndFinalize(id, receiveAll))
+                                .message("Import order confirmed and finalized successfully")
+                                .build();
+        }
 
-            @RequestParam(required = false)
-            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
-            LocalDate fromDate,
+        @Operation(summary = "Cancel import order", description = "Cancel an import order (only allowed if not fully imported).")
+        @PutMapping("/{id}/cancel")
+        @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+        public ApiResponse<ImportOrderResponse> cancelImportOrder(
+                        @PathVariable String id) {
 
-            @RequestParam(required = false)
-            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
-            LocalDate toDate
-    ) {
+                return ApiResponse.<ImportOrderResponse>builder()
+                                .result(importOrderService.cancelImportOrder(id))
+                                .message("Import order cancelled successfully")
+                                .build();
+        }
 
-        Page<ImportOrderResponse> orders = importOrderService.getImportOrders(
-                scope,
-                status != null ? status.name() : null,
-                sortByImportDate,
-                supplierName,
-                fromDate,
-                toDate,
-                Math.max(0, page - 1),
-                size
-        );
+        @Operation(summary = "Get list of import orders", description = "Retrieve paginated list of import orders with optional filters by supplier name, status, scope (PENDING or CONFIRMED), and date sorting.")
+        @GetMapping
+        public ApiResponse<Page<ImportOrderResponse>> getImportOrders(
+                        @RequestParam(defaultValue = "1") int page,
+                        @RequestParam(defaultValue = "10") int size,
+                        @RequestParam(required = false) String scope,
+                        @RequestParam(required = false) String supplierName,
+                        @RequestParam(required = false) ImportStatus status,
+                        @RequestParam(required = false) String sortByImportDate,
 
-        return ApiResponse.<Page<ImportOrderResponse>>builder()
-                .result(orders)
-                .build();
-    }
-    @Operation(summary = "Cập nhật số lượng thực nhận cho một dòng chi tiết")
-    @PatchMapping("/{orderId}/receive-detail/{detailId}")
-    ApiResponse<ImportOrderResponse> updateReceivedQuantity(
-            @PathVariable String orderId,
-            @PathVariable String detailId,
-            @RequestParam int receivedQuantity) {
+                        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
 
-        return ApiResponse.success(
-                importOrderService.receiveImportOrderDetail(orderId, detailId, receivedQuantity)
-        );
-    }
+                        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate) {
 
-    @GetMapping("/{orderId}/details")
-    @Operation(summary = "Get import order details with pagination")
-    public ApiResponse<Page<ImportOrderDetailResponse>> getDetails(
-            @PathVariable String orderId,
-            @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "5") int size) {
-
-        return ApiResponse.<Page<ImportOrderDetailResponse>>builder()
-                .result(
-                        importOrderService.getImportOrderDetails(
-                                orderId,
+                Page<ImportOrderResponse> orders = importOrderService.getImportOrders(
+                                scope,
+                                status != null ? status.name() : null,
+                                sortByImportDate,
+                                supplierName,
+                                fromDate,
+                                toDate,
                                 Math.max(0, page - 1),
-                                size
-                        )
-                )
-                .build();
-    }
+                                size);
 
-    @GetMapping("/{orderId}/details/{detailId}")
-    public ApiResponse<ImportOrderDetailResponse> getDetail(
-            @PathVariable String orderId,
-            @PathVariable String detailId) {
+                return ApiResponse.<Page<ImportOrderResponse>>builder()
+                                .result(orders)
+                                .build();
+        }
 
-        return ApiResponse.success(
-                importOrderService.getImportOrderDetail(orderId, detailId)
-        );
-    }
-    //--------------
-    @Operation(summary = "Export import orders to Excel", description = "Export all or scoped import orders into an Excel (.xlsx) file.")
-    @GetMapping("/export")
-    public ResponseEntity<InputStreamResource> exportImportOrdersToExcel(
-            @RequestParam(required = false) String scope
-    ) {
-        ByteArrayInputStream in = importOrderService.exportImportOrdersToExcel(scope);
+        @Operation(summary = "Cập nhật số lượng thực nhận cho một dòng chi tiết")
+        @PatchMapping("/{orderId}/receive-detail/{detailId}")
+        ApiResponse<ImportOrderResponse> updateReceivedQuantity(
+                        @PathVariable String orderId,
+                        @PathVariable String detailId,
+                        @RequestParam int receivedQuantity) {
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.add("Content-Disposition", "attachment; filename=import-orders.xlsx");
+                return ApiResponse.success(
+                                importOrderService.receiveImportOrderDetail(orderId, detailId, receivedQuantity));
+        }
 
-        return ResponseEntity.ok()
-                .headers(headers)
-                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-                .body(new InputStreamResource(in));
-    }
+        @GetMapping("/{orderId}/details")
+        @Operation(summary = "Get import order details with pagination")
+        public ApiResponse<Page<ImportOrderDetailResponse>> getDetails(
+                        @PathVariable String orderId,
+                        @RequestParam(defaultValue = "1") int page,
+                        @RequestParam(defaultValue = "5") int size) {
 
-    @Operation(summary = "Get import order by ID", description = "Retrieve detailed information about a specific import order.")
-    // Get entry details by ID
-    @GetMapping("/{id}")
-    public ApiResponse<ImportOrderResponse> getById(@PathVariable String id) {
-        return ApiResponse.<ImportOrderResponse>builder()
-                .result(importOrderService.getById(id))
-                .build();
-    }
+                return ApiResponse.<Page<ImportOrderDetailResponse>>builder()
+                                .result(
+                                                importOrderService.getImportOrderDetails(
+                                                                orderId,
+                                                                Math.max(0, page - 1),
+                                                                size))
+                                .build();
+        }
 
-    @Operation(summary = "Delete import order", description = "Delete an import order (only allowed if it has not been confirmed).")
-    @DeleteMapping("/{orderId}")
-    public ApiResponse<Void> deleteImportOrder(@PathVariable String orderId) {
-        importOrderService.deleteImportOrder(orderId);
-        return ApiResponse.<Void>builder()
-                .message("Delete import order successfully")
-                .build();
-    }
+        @GetMapping("/{orderId}/details/{detailId}")
+        public ApiResponse<ImportOrderDetailResponse> getDetail(
+                        @PathVariable String orderId,
+                        @PathVariable String detailId) {
 
+                return ApiResponse.success(
+                                importOrderService.getImportOrderDetail(orderId, detailId));
+        }
 
+        // --------------
+        @Operation(summary = "Export import orders to Excel", description = "Export all or scoped import orders into an Excel (.xlsx) file.")
+        @GetMapping("/export")
+        public ResponseEntity<InputStreamResource> exportImportOrdersToExcel(
+                        @RequestParam(required = false) String scope) {
+                ByteArrayInputStream in = importOrderService.exportImportOrdersToExcel(scope);
+
+                HttpHeaders headers = new HttpHeaders();
+                headers.add("Content-Disposition", "attachment; filename=import-orders.xlsx");
+
+                return ResponseEntity.ok()
+                                .headers(headers)
+                                .contentType(MediaType.parseMediaType(
+                                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                                .body(new InputStreamResource(in));
+        }
+
+        @Operation(summary = "Get import order by ID", description = "Retrieve detailed information about a specific import order.")
+        // Get entry details by ID
+        @GetMapping("/{id}")
+        public ApiResponse<ImportOrderResponse> getById(@PathVariable String id) {
+                return ApiResponse.<ImportOrderResponse>builder()
+                                .result(importOrderService.getById(id))
+                                .build();
+        }
+
+        @Operation(summary = "Delete import order", description = "Delete an import order (only allowed if it has not been confirmed).")
+        @DeleteMapping("/{orderId}")
+        public ApiResponse<Void> deleteImportOrder(@PathVariable String orderId) {
+                importOrderService.deleteImportOrder(orderId);
+                return ApiResponse.<Void>builder()
+                                .message("Delete import order successfully")
+                                .build();
+        }
 
 }

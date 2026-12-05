@@ -52,9 +52,10 @@ public class OrderController {
             @RequestParam(required = false) String fromDate,
             @RequestParam(required = false) String toDate,
             @RequestParam(required = false) String status,
-            @RequestParam(required = false) String keyword) {
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String terminalId) {
         return ApiResponse.<Page<OrderResponse>>builder()
-                .result(orderService.getOrders(page - 1, size, fromDate, toDate, status, keyword))
+                .result(orderService.getOrders(page - 1, size, fromDate, toDate, status, keyword, terminalId))
                 .build();
     }
 
@@ -65,9 +66,10 @@ public class OrderController {
             @RequestParam(required = false) String fromDate,
             @RequestParam(required = false) String toDate,
             @RequestParam(required = false) String status,
-            @RequestParam(required = false) String keyword) {
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String terminalId) {
         return ApiResponse.<OrderSummaryResponse>builder()
-                .result(orderService.getOrderSummary(fromDate, toDate, status, keyword))
+                .result(orderService.getOrderSummary(fromDate, toDate, status, keyword, terminalId))
                 .build();
     }
 

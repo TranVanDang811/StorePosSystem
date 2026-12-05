@@ -20,11 +20,14 @@ public class ImportOrderResponse {
     ImportStatus status;
     ConfirmStatus confirmStatus;
     LocalDateTime importDate;
+    LocalDateTime importUpdateDate;
     int totalQuantity;
     BigDecimal totalPrice;
     String supplierId;
     String supplierName;
     int totalReceivedQuantity;
+    int totalConfirmedQuantity;
+    BigDecimal actualTotalPrice;
     boolean overdue;
     long daysSinceOrder;
     List<ImportOrderDetailResponse> importDetails;

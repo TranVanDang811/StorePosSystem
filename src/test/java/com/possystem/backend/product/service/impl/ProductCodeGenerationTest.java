@@ -74,16 +74,16 @@ class ProductCodeGenerationTest {
         cat1 = Category.builder()
                 .name("Cà Phê")
                 .description("Danh mục 1")
-                .prefixCode("10")
+                .prefixCode("11")
                 .build();
-        cat1.setId("cat-10");
+        cat1.setId("cat-11");
 
         cat2 = Category.builder()
                 .name("Trà & Trái Cây")
                 .description("Danh mục 2")
-                .prefixCode("11")
+                .prefixCode("12")
                 .build();
-        cat2.setId("cat-20");
+        cat2.setId("cat-12");
 
         supplier = Supplier.builder()
                 .name("NPP Test")
@@ -121,51 +121,51 @@ class ProductCodeGenerationTest {
     }
 
     @Test
-    @DisplayName("3. Danh mục 1 (Cà Phê): Sinh mã bắt đầu bằng 10, thứ tự đầu tiên là 100001")
-    void generateNextProductCode_whenCategory1_returns100001() {
+    @DisplayName("3. Danh mục 1 (Cà Phê): Sinh mã bắt đầu bằng 11, thứ tự đầu tiên là 110001")
+    void generateNextProductCode_whenCategory1_returns110001() {
         when(categoryRepository.findByName("Cà Phê")).thenReturn(Optional.of(cat1));
-        when(categoryService.getEffectivePrefix(cat1)).thenReturn("10");
-        when(productRepository.findCodesByPrefix("10")).thenReturn(Collections.emptyList());
-        when(productRepository.existsByProductCodeIgnoreCase("100001")).thenReturn(false);
-
-        String code = productService.generateNextProductCode("Cà Phê");
-
-        assertEquals("100001", code);
-        assertEquals(6, code.length());
-        assertTrue(code.startsWith("10"));
-    }
-
-    @Test
-    @DisplayName("4. Danh mục 1: Khi đã có 100001 thì sinh mã tiếp theo là 100002")
-    void generateNextProductCode_whenCategory1HasExisting_returns100002() {
-        when(categoryRepository.findByName("Cà Phê")).thenReturn(Optional.of(cat1));
-        when(categoryService.getEffectivePrefix(cat1)).thenReturn("10");
-        when(productRepository.findCodesByPrefix("10")).thenReturn(List.of("100001"));
-        when(productRepository.existsByProductCodeIgnoreCase("100002")).thenReturn(false);
-
-        String code = productService.generateNextProductCode("Cà Phê");
-
-        assertEquals("100002", code);
-        assertEquals(6, code.length());
-    }
-
-    @Test
-    @DisplayName("5. Danh mục 2 (Trà & Trái Cây): Sinh mã bắt đầu bằng 11, ví dụ 110001 và 110002")
-    void generateNextProductCode_whenCategory2_returns110001And110002() {
-        when(categoryRepository.findByName("Trà & Trái Cây")).thenReturn(Optional.of(cat2));
-        when(categoryService.getEffectivePrefix(cat2)).thenReturn("11");
+        when(categoryService.getEffectivePrefix(cat1)).thenReturn("11");
         when(productRepository.findCodesByPrefix("11")).thenReturn(Collections.emptyList());
         when(productRepository.existsByProductCodeIgnoreCase("110001")).thenReturn(false);
 
-        String code1 = productService.generateNextProductCode("Trà & Trái Cây");
-        assertEquals("110001", code1);
+        String code = productService.generateNextProductCode("Cà Phê");
 
-        // Giả lập khi đã có 110001
+        assertEquals("110001", code);
+        assertEquals(6, code.length());
+        assertTrue(code.startsWith("11"));
+    }
+
+    @Test
+    @DisplayName("4. Danh mục 1: Khi đã có 110001 thì sinh mã tiếp theo là 110002")
+    void generateNextProductCode_whenCategory1HasExisting_returns110002() {
+        when(categoryRepository.findByName("Cà Phê")).thenReturn(Optional.of(cat1));
+        when(categoryService.getEffectivePrefix(cat1)).thenReturn("11");
         when(productRepository.findCodesByPrefix("11")).thenReturn(List.of("110001"));
         when(productRepository.existsByProductCodeIgnoreCase("110002")).thenReturn(false);
 
+        String code = productService.generateNextProductCode("Cà Phê");
+
+        assertEquals("110002", code);
+        assertEquals(6, code.length());
+    }
+
+    @Test
+    @DisplayName("5. Danh mục 2 (Trà & Trái Cây): Sinh mã bắt đầu bằng 12, ví dụ 120001 và 120002")
+    void generateNextProductCode_whenCategory2_returns120001And120002() {
+        when(categoryRepository.findByName("Trà & Trái Cây")).thenReturn(Optional.of(cat2));
+        when(categoryService.getEffectivePrefix(cat2)).thenReturn("12");
+        when(productRepository.findCodesByPrefix("12")).thenReturn(Collections.emptyList());
+        when(productRepository.existsByProductCodeIgnoreCase("120001")).thenReturn(false);
+
+        String code1 = productService.generateNextProductCode("Trà & Trái Cây");
+        assertEquals("120001", code1);
+
+        // Giả lập khi đã có 120001
+        when(productRepository.findCodesByPrefix("12")).thenReturn(List.of("120001"));
+        when(productRepository.existsByProductCodeIgnoreCase("120002")).thenReturn(false);
+
         String code2 = productService.generateNextProductCode("Trà & Trái Cây");
-        assertEquals("110002", code2);
+        assertEquals("120002", code2);
     }
 
     @Test
@@ -202,9 +202,9 @@ class ProductCodeGenerationTest {
                 .build();
 
         when(categoryRepository.findByName("Cà Phê")).thenReturn(Optional.of(cat1));
-        when(categoryService.getEffectivePrefix(cat1)).thenReturn("10");
-        when(productRepository.findCodesByPrefix("10")).thenReturn(Collections.emptyList());
-        when(productRepository.existsByProductCodeIgnoreCase("100001")).thenReturn(false);
+        when(categoryService.getEffectivePrefix(cat1)).thenReturn("11");
+        when(productRepository.findCodesByPrefix("11")).thenReturn(Collections.emptyList());
+        when(productRepository.existsByProductCodeIgnoreCase("110001")).thenReturn(false);
 
         when(supplierRepository.findByName("NPP Test")).thenReturn(Optional.of(supplier));
         when(productMapper.toProduct(req)).thenReturn(new Product());
@@ -220,6 +220,48 @@ class ProductCodeGenerationTest {
         ProductResponse resp = productService.create(req, null);
 
         assertNotNull(resp);
-        assertEquals("100001", resp.getProductCode());
+        assertEquals("110001", resp.getProductCode());
+    }
+
+    @Test
+    @DisplayName("8. Validation: Nguyên liệu (INGREDIENT) nhập sai tiền tố khác 99 sẽ bị từ chối")
+    void createProduct_whenIngredientHasWrongPrefix_throwsException() {
+        ProductRequest req = ProductRequest.builder()
+                .productCode("110001")
+                .name("Hạt Cà Phê")
+                .categoryName("INGREDIENT")
+                .supplierName("NPP Test")
+                .price(BigDecimal.ZERO)
+                .cost(BigDecimal.valueOf(180000))
+                .stock(BigDecimal.valueOf(10))
+                .build();
+
+        when(categoryRepository.findByName("INGREDIENT")).thenReturn(Optional.of(ingredientCat));
+        when(categoryService.getEffectivePrefix(ingredientCat)).thenReturn("99");
+
+        AppException ex = assertThrows(AppException.class, () -> productService.create(req, null));
+        assertEquals(ErrorCode.INVALID_REQUEST, ex.getErrorCode());
+        assertTrue(ex.getMessage().contains("99"));
+    }
+
+    @Test
+    @DisplayName("9. Validation: Sản phẩm theo danh mục nhập sai tiền tố của danh mục khác sẽ bị từ chối")
+    void createProduct_whenCategoryProductHasWrongPrefix_throwsException() {
+        ProductRequest req = ProductRequest.builder()
+                .productCode("990001")
+                .name("Cà Phê Đen")
+                .categoryName("Cà Phê")
+                .supplierName("NPP Test")
+                .price(BigDecimal.valueOf(25000))
+                .cost(BigDecimal.valueOf(7000))
+                .stock(BigDecimal.valueOf(50))
+                .build();
+
+        when(categoryRepository.findByName("Cà Phê")).thenReturn(Optional.of(cat1));
+        when(categoryService.getEffectivePrefix(cat1)).thenReturn("11");
+
+        AppException ex = assertThrows(AppException.class, () -> productService.create(req, null));
+        assertEquals(ErrorCode.INVALID_REQUEST, ex.getErrorCode());
+        assertTrue(ex.getMessage().contains("11"));
     }
 }

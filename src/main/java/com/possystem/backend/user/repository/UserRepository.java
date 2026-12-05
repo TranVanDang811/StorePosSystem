@@ -4,6 +4,7 @@ import com.possystem.backend.common.enums.UserStatus;
 import com.possystem.backend.user.entity.User;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -15,6 +16,15 @@ import java.util.Optional;
 
 @Repository
 public interface UserRepository extends JpaRepository<User, String> {
+    @Override
+    @EntityGraph(attributePaths = {"customerProfile", "employeeProfile"})
+    Page<User> findAll(Pageable pageable);
+
+    @Override
+    @EntityGraph(attributePaths = {"roles", "customerProfile", "employeeProfile"})
+    Optional<User> findById(String id);
+
+    @EntityGraph(attributePaths = {"roles", "customerProfile", "employeeProfile"})
     Optional<User> findByUsername(String username);
     boolean existsByUsername(String username);
 
@@ -50,8 +60,13 @@ public interface UserRepository extends JpaRepository<User, String> {
     Page<User> findByRoles_Name(String roleName, Pageable pageable);
     Page<User> findByRoles_NameAndStatus(String roleName, UserStatus status, Pageable pageable);
     Page<User> findByStatus(UserStatus status, Pageable pageable);
+    @EntityGraph(attributePaths = {"roles", "customerProfile", "employeeProfile"})
     Optional<User> findByEmail(String email);
+
+    @EntityGraph(attributePaths = {"roles", "customerProfile", "employeeProfile"})
     Optional<User> findByPhone(String phone);
+
+    @EntityGraph(attributePaths = {"customerProfile", "employeeProfile"})
     @Query(value = "SELECT DISTINCT u FROM User u JOIN u.roles r WHERE r.name IN :roleNames", countQuery = "SELECT COUNT(DISTINCT u) FROM User u JOIN u.roles r WHERE r.name IN :roleNames")
     Page<User> findByRoles_NameIn(@Param("roleNames") List<String> roleNames, Pageable pageable);
 
@@ -64,6 +79,7 @@ public interface UserRepository extends JpaRepository<User, String> {
     """)
     long countNewMembersToday(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
 
+    @EntityGraph(attributePaths = {"customerProfile", "employeeProfile"})
     @Query(value = """
         SELECT DISTINCT u FROM User u
         JOIN u.roles r

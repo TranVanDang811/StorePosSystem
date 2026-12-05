@@ -23,6 +23,8 @@ import com.possystem.backend.order.entity.Orders;
 import com.possystem.backend.order.repository.OrderDetailRepository;
 import com.possystem.backend.order.repository.OrderRepository;
 import com.possystem.backend.order.service.OrderService;
+import com.possystem.backend.payment.entity.Payment;
+import com.possystem.backend.payment.repository.PaymentRepository;
 import com.possystem.backend.product.entity.Product;
 import com.possystem.backend.product.repository.ProductRepository;
 import com.possystem.backend.shift.repository.ShiftRepository;
@@ -68,20 +70,27 @@ public class OrderServiceImpl implements OrderService {
     OutboxPublisher outboxPublisher;
     CacheInvalidationService cacheInvalidationService;
     PosBusinessMetrics businessMetrics;
+    PaymentRepository paymentRepository;
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
     @Transactional
     public OrderResponse createOrder(OrderRequest request) {
 
-        // Kiểm tra ca làm việc đang mở (Shift Guarding) - Hỗ trợ đa quầy (multi-terminal)
+        // Kiểm tra ca làm việc đang mở (Shift Guarding) - Hỗ trợ đa quầy
+        // (multi-terminal)
         if (!shiftRepository.existsByStatus(ShiftStatus.OPEN)) {
             throw new AppException(ErrorCode.NO_OPENED_SHIFT);
         }
+
+        String terminalId = (request.getTerminalId() != null && !request.getTerminalId().isBlank())
+                ? request.getTerminalId().trim().toUpperCase(java.util.Locale.ROOT)
+                : "POS_1";
 
         // Khởi tạo đơn hàng
         Orders order = Orders.builder()
                 .orderCode(generateOrderCode())
                 .status(OrderStatus.PENDING)
+                .terminalId(terminalId)
                 .totalPrice(BigDecimal.ZERO)
                 .discountAmount(BigDecimal.ZERO)
                 .finalAmount(BigDecimal.ZERO)
@@ -174,8 +183,8 @@ public class OrderServiceImpl implements OrderService {
     @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
     public Page<OrderResponse> getAllOrders(int page, int size) {
         Pageable pageable = PageRequest.of(page, size);
-        return orderRepository.findAll(pageable)
-                .map(orderMapper::toResponse);
+        return enrichTerminalIds(orderRepository.findAll(pageable)
+                .map(orderMapper::toResponse));
     }
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
@@ -186,6 +195,18 @@ public class OrderServiceImpl implements OrderService {
             String toDate,
             String status,
             String keyword) {
+        return getOrders(page, size, fromDate, toDate, status, keyword, null);
+    }
+
+    @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
+    public Page<OrderResponse> getOrders(
+            int page,
+            int size,
+            String fromDate,
+            String toDate,
+            String status,
+            String keyword,
+            String terminalId) {
         LocalDateTime from = null;
         LocalDateTime to = null;
 
@@ -205,14 +226,16 @@ public class OrderServiceImpl implements OrderService {
             }
         }
 
+        String normalizedTerminal = normalizeTerminalFilter(terminalId);
         Pageable pageable = PageRequest.of(page, size);
 
-        return orderRepository.filterOrders(
+        return enrichTerminalIds(orderRepository.filterOrders(
                 from,
                 to,
                 orderStatus,
                 keyword,
-                pageable).map(orderMapper::toResponse);
+                normalizedTerminal,
+                pageable).map(orderMapper::toResponse));
     }
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
@@ -221,6 +244,16 @@ public class OrderServiceImpl implements OrderService {
             String toDate,
             String status,
             String keyword) {
+        return getOrderSummary(fromDate, toDate, status, keyword, null);
+    }
+
+    @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
+    public OrderSummaryResponse getOrderSummary(
+            String fromDate,
+            String toDate,
+            String status,
+            String keyword,
+            String terminalId) {
         LocalDateTime from = null;
         LocalDateTime to = null;
 
@@ -240,7 +273,8 @@ public class OrderServiceImpl implements OrderService {
             }
         }
 
-        Object statsObj = orderRepository.getOrderSummaryStats(from, to, orderStatus, keyword);
+        String normalizedTerminal = normalizeTerminalFilter(terminalId);
+        Object statsObj = orderRepository.getOrderSummaryStats(from, to, orderStatus, keyword, normalizedTerminal);
 
         Object[] row = null;
         if (statsObj instanceof Object[]) {
@@ -278,7 +312,15 @@ public class OrderServiceImpl implements OrderService {
         Orders order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_EXISTED));
 
-        return orderMapper.toResponse(order);
+        OrderResponse response = orderMapper.toResponse(order);
+        if (response != null && (response.getTerminalId() == null || response.getTerminalId().isBlank())
+                && paymentRepository != null) {
+            Payment payment = paymentRepository.findByOrder_Id(order.getId());
+            if (payment != null && payment.getTerminalId() != null) {
+                response.setTerminalId(payment.getTerminalId());
+            }
+        }
+        return response;
     }
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
@@ -449,6 +491,41 @@ public class OrderServiceImpl implements OrderService {
         return orderRepository
                 .findByStatus(status, pageable)
                 .map(orderMapper::toResponse);
+    }
+
+    private Page<OrderResponse> enrichTerminalIds(Page<OrderResponse> page) {
+        if (page == null || page.isEmpty() || paymentRepository == null) {
+            return page;
+        }
+        List<String> missingIds = page.getContent().stream()
+                .filter(o -> o.getId() != null && (o.getTerminalId() == null || o.getTerminalId().isBlank()))
+                .map(OrderResponse::getId)
+                .toList();
+        if (missingIds.isEmpty()) {
+            return page;
+        }
+        Map<String, String> terminalByOrderId = new java.util.HashMap<>();
+        for (Payment p : paymentRepository.findByOrder_IdIn(missingIds)) {
+            if (p.getOrder() != null && p.getOrder().getId() != null && p.getTerminalId() != null) {
+                terminalByOrderId.putIfAbsent(p.getOrder().getId(), p.getTerminalId());
+            }
+        }
+        for (OrderResponse o : page.getContent()) {
+            if ((o.getTerminalId() == null || o.getTerminalId().isBlank()) && o.getId() != null) {
+                String term = terminalByOrderId.get(o.getId());
+                if (term != null) {
+                    o.setTerminalId(term);
+                }
+            }
+        }
+        return page;
+    }
+
+    private String normalizeTerminalFilter(String terminalId) {
+        if (terminalId == null || terminalId.isBlank() || "ALL".equalsIgnoreCase(terminalId.trim())) {
+            return null;
+        }
+        return terminalId.trim().toUpperCase(java.util.Locale.ROOT);
     }
 
     private String generateOrderCode() {

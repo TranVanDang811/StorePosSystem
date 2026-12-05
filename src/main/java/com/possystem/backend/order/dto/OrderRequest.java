@@ -24,4 +24,6 @@ public class OrderRequest {
 
     @PositiveOrZero(message = "Điểm tích lũy sử dụng không được là số âm")
     Integer usedPoints;
+
+    String terminalId;
 }

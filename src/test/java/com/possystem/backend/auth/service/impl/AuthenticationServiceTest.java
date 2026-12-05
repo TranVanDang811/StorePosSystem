@@ -98,6 +98,7 @@ class AuthenticationServiceTest {
         );
 
         assertEquals(ErrorCode.USER_NOT_FOUND, exception.getErrorCode());
+        assertNotEquals("User not found", exception.getMessage());
         verify(userRepository, times(1)).findByUsername("unknown");
     }
 
@@ -116,6 +117,7 @@ class AuthenticationServiceTest {
         );
 
         assertEquals(ErrorCode.UNAUTHENTICATED, exception.getErrorCode());
+        assertFalse("Unauthenticated".equalsIgnoreCase(exception.getMessage()));
     }
 
     @Test

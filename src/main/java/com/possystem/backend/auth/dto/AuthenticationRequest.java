@@ -15,4 +15,10 @@ public class AuthenticationRequest {
 
     @NotBlank(message = "Mật khẩu không được để trống")
     String password;
+
+    // Quầy POS đang đăng nhập (VD: POS_1, POS_2) - tùy chọn
+    String terminalId;
+
+    // Đánh dấu đăng nhập thẳng vào POS (Admin/Manage cũng kiểm tra khóa quầy khi true)
+    Boolean posLogin;
 }

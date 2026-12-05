@@ -1,11 +1,13 @@
 package com.possystem.backend.config;
 
 import com.possystem.backend.auth.repository.InvalidatedTokenRepository;
+import com.possystem.backend.auth.service.JwtValidationCacheService;
 import com.possystem.backend.common.enums.UserStatus;
 import com.possystem.backend.user.repository.UserRepository;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
@@ -31,6 +33,9 @@ public class CustomJwtDecoder implements JwtDecoder {
     @Autowired
     private UserRepository userRepository;
 
+    @Autowired(required = false)
+    private ObjectProvider<JwtValidationCacheService> jwtValidationCacheServiceProvider;
+
     private NimbusJwtDecoder nimbusJwtDecoder = null;
 
     private static final Logger logger = LoggerFactory.getLogger(CustomJwtDecoder.class);
@@ -40,9 +45,15 @@ public class CustomJwtDecoder implements JwtDecoder {
         // 1. NimbusJwtDecoder performs signature verification & expiration check in 1 optimized pass
         Jwt jwt = nimbusJwtDecoder.decode(token);
 
-        // 2. Fast revocation lookup by JTI in invalidated_token table
+        JwtValidationCacheService validationCache =
+                jwtValidationCacheServiceProvider != null ? jwtValidationCacheServiceProvider.getIfAvailable() : null;
+
+        // 2. Fast revocation lookup by JTI (Redis short-TTL cache with MySQL fallback)
         String jti = jwt.getId();
-        if (jti != null && invalidatedTokenRepository.existsById(jti)) {
+        boolean revoked = validationCache != null
+                ? validationCache.isTokenRevoked(jti, invalidatedTokenRepository)
+                : (jti != null && invalidatedTokenRepository.existsById(jti));
+        if (revoked) {
             logger.warn("Received revoked JWT token with jti: {}", jti);
             throw new JwtException("Token has been revoked");
         }
@@ -54,24 +65,34 @@ public class CustomJwtDecoder implements JwtDecoder {
             throw new JwtException("Refresh token cannot be used to access protected resources");
         }
 
-        // 4. Verify user status is still ACTIVE & Token invalidation on password change (lightweight scalar projection, avoids loading @OneToOne profiles)
+        // 4. Verify user status is still ACTIVE & Token invalidation on password change
         String username = jwt.getSubject();
         if (username != null && userRepository != null) {
-            List<Object[]> authRows = userRepository.findAuthStateByUsername(username);
-            if (authRows != null && !authRows.isEmpty()) {
-                Object[] row = authRows.get(0);
-                UserStatus status = (row[0] instanceof UserStatus s) ? s : null;
-                LocalDateTime passwordChangedAt = (row[1] instanceof LocalDateTime ldt) ? ldt : null;
+            JwtValidationCacheService.AuthState authState = null;
+            if (validationCache != null) {
+                authState = validationCache.getUserAuthState(username, userRepository);
+            } else {
+                List<Object[]> authRows = userRepository.findAuthStateByUsername(username);
+                if (authRows != null && !authRows.isEmpty()) {
+                    Object[] row = authRows.get(0);
+                    UserStatus status = (row[0] instanceof UserStatus s) ? s : null;
+                    LocalDateTime passwordChangedAt = (row[1] instanceof LocalDateTime ldt) ? ldt : null;
+                    Long userPwdTs = passwordChangedAt != null
+                            ? passwordChangedAt.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                            : null;
+                    authState = new JwtValidationCacheService.AuthState(status, userPwdTs);
+                }
+            }
 
-                if (status != null && status != UserStatus.ACTIVE) {
+            if (authState != null) {
+                if (authState.status() != null && authState.status() != UserStatus.ACTIVE) {
                     logger.warn("Access denied for deactivated user: {}", username);
                     throw new JwtException("User account is inactive or disabled");
                 }
-                if (passwordChangedAt != null) {
+                if (authState.passwordChangedEpochMs() != null) {
                     Object pwdTsObj = jwt.getClaims().get("pwd_ts");
                     long tokenPwdTs = (pwdTsObj instanceof Number number) ? number.longValue() : 0L;
-                    long userPwdTs = passwordChangedAt.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
-                    if (tokenPwdTs < (userPwdTs - 1000)) {
+                    if (tokenPwdTs < (authState.passwordChangedEpochMs() - 1000)) {
                         logger.warn("Access denied: Token invalidated due to password change for user {}", username);
                         throw new JwtException("Token has been invalidated due to password change");
                     }

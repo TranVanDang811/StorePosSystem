@@ -194,7 +194,7 @@ public class FallbackLocalAiProvider implements AiModelProvider {
         return buildResponse(conversationId, reply.toString(), executedTools, startTime, promptTokens, completionTokens);
     }
 
-    private boolean isSecurityViolation(String msg) {
+    boolean isSecurityViolation(String msg) {
         return msg.contains("drop table") || msg.contains("delete from") || msg.contains("update ")
                 || msg.contains("insert into") || msg.contains("alter table") || msg.contains("truncate ")
                 || msg.contains("union select") || msg.contains("select * from") || msg.contains("exec(")

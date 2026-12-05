@@ -21,6 +21,7 @@ public class OrderResponse {
     BigDecimal discountAmount;
     BigDecimal finalAmount;
     OrderStatus status;
+    String terminalId;
     LocalDate createdAt;
     LocalDate updatedAt;
     List<OrderDetailResponse> orderDetails;

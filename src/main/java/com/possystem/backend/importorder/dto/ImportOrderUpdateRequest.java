@@ -1,5 +1,7 @@
 package com.possystem.backend.importorder.dto;
 
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotEmpty;
 import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -13,5 +15,8 @@ import java.util.List;
 @FieldDefaults(level = AccessLevel.PRIVATE)
 public class ImportOrderUpdateRequest {
     String note;
+
+    @NotEmpty(message = "Chi tiết đơn nhập hàng không được để trống")
+    @Valid
     List<ImportOrderDetailRequest> importDetails;
 }

@@ -1,6 +1,7 @@
 package com.possystem.backend.shift.controller;
 
 import com.possystem.backend.shift.dto.*;
+import com.possystem.backend.shift.service.PosTerminalSessionService;
 import com.possystem.backend.shift.service.ShiftService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -10,12 +11,15 @@ import org.springframework.web.bind.annotation.*;
 import com.possystem.backend.common.response.ApiResponse;
 import jakarta.validation.Valid;
 
+import java.util.List;
+
 @RestController
 @RequestMapping("/shifts")
 @RequiredArgsConstructor
 public class ShiftController {
 
     private final ShiftService shiftService;
+    private final PosTerminalSessionService posTerminalSessionService;
 
     @PostMapping("/open")
     @ResponseStatus(HttpStatus.CREATED)
@@ -73,5 +77,33 @@ public class ShiftController {
     @GetMapping("/export/{shiftCode}")
     public ResponseEntity<String> exportShiftReportHtml(@PathVariable String shiftCode) {
         return shiftService.exportShiftReportHtml(shiftCode);
+    }
+
+    @GetMapping("/terminals")
+    public ApiResponse<List<PosTerminalStatusResponse>> getTerminalsStatus() {
+        return ApiResponse.success(posTerminalSessionService.getTerminalsStatus());
+    }
+
+    @PostMapping("/terminals/acquire")
+    public ApiResponse<PosTerminalStatusResponse> acquireTerminal(@RequestParam String terminalId) {
+        return ApiResponse.success(posTerminalSessionService.acquireForCurrentUser(terminalId));
+    }
+
+    @PostMapping("/terminals/heartbeat")
+    public ApiResponse<Void> terminalHeartbeat(@RequestParam String terminalId) {
+        posTerminalSessionService.heartbeat(terminalId);
+        return ApiResponse.<Void>builder().build();
+    }
+
+    @PostMapping("/terminals/release")
+    public ApiResponse<Void> releaseTerminal(@RequestParam(required = false) String terminalId) {
+        posTerminalSessionService.releaseForCurrentUser(terminalId);
+        return ApiResponse.<Void>builder().build();
+    }
+
+    @PostMapping("/terminals/force-unlock")
+    public ApiResponse<Void> forceUnlockTerminal(@RequestParam String terminalId) {
+        posTerminalSessionService.forceUnlockTerminal(terminalId);
+        return ApiResponse.<Void>builder().message("Đã mở khóa quầy " + terminalId).build();
     }
 }

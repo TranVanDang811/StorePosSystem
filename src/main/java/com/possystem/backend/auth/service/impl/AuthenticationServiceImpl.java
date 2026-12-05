@@ -8,10 +8,13 @@ import com.nimbusds.jwt.SignedJWT;
 import com.possystem.backend.auth.dto.*;
 import com.possystem.backend.auth.entity.InvalidatedToken;
 import com.possystem.backend.auth.repository.InvalidatedTokenRepository;
+import com.possystem.backend.auth.service.JwtValidationCacheService;
 import com.possystem.backend.auth.service.AuthenticationService;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.possystem.backend.common.enums.UserStatus;
 import com.possystem.backend.common.exception.AppException;
 import com.possystem.backend.common.exception.ErrorCode;
+import com.possystem.backend.shift.service.PosTerminalSessionService;
 import com.possystem.backend.user.entity.User;
 import com.possystem.backend.user.repository.UserRepository;
 import lombok.AccessLevel;
@@ -27,6 +30,8 @@ import org.springframework.util.CollectionUtils;
 
 import java.text.ParseException;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.StringJoiner;
@@ -40,6 +45,11 @@ public class AuthenticationServiceImpl implements AuthenticationService {
     UserRepository userRepository;
     InvalidatedTokenRepository invalidatedTokenRepository;
     PasswordEncoder passwordEncoder;
+    PosTerminalSessionService posTerminalSessionService;
+
+    @NonFinal
+    @Autowired(required = false)
+    JwtValidationCacheService jwtValidationCacheService;
 
     @NonFinal
     @Value("${jwt.signerKey}") // goi tu yaml
@@ -69,7 +79,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
     public AuthenticationResponse authenticate(AuthenticationRequest request) {
         var user = userRepository
                 .findByUsername(request.getUsername())
-                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND, "Tài khoản không tồn tại hoặc chưa được đăng ký"));
 
         if (user.getStatus() != null && user.getStatus() != UserStatus.ACTIVE) {
             log.warn("Login attempt for deactivated user: {}", request.getUsername());
@@ -79,9 +89,25 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         boolean authenticated = passwordEncoder.matches(request.getPassword(), user.getPassword());
 
         if (!authenticated)
-            throw new AppException(ErrorCode.UNAUTHENTICATED);
+            throw new AppException(ErrorCode.UNAUTHENTICATED, "Sai tên đăng nhập hoặc mật khẩu. Vui lòng kiểm tra lại!");
 
-        var token = generateToken(user);
+        GeneratedToken accessTokenData = generateAccessTokenData(user);
+
+        // Chặn 2 tài khoản cùng đăng nhập một quầy POS
+        if (posTerminalSessionService != null) {
+            boolean isDashboardUser = hasDashboardRole(user);
+            boolean explicitPosLogin = Boolean.TRUE.equals(request.getPosLogin());
+            if (!isDashboardUser || explicitPosLogin) {
+                posTerminalSessionService.acquireForLogin(
+                        user,
+                        request.getTerminalId(),
+                        accessTokenData.jti(),
+                        accessTokenData.expiresAt()
+                );
+            }
+        }
+
+        var token = accessTokenData.token();
         var refreshToken = generateRefreshToken(user);
 
         return AuthenticationResponse.builder()
@@ -90,13 +116,34 @@ public class AuthenticationServiceImpl implements AuthenticationService {
                 .authenticated(true).build();
     }
 
-    // Đăng xuất và vô hiệu hóa token
+    private boolean hasDashboardRole(User user) {
+        if (user == null || CollectionUtils.isEmpty(user.getRoles())) {
+            return false;
+        }
+        return user.getRoles().stream()
+                .map(r -> r.getName() != null ? r.getName().toUpperCase() : "")
+                .anyMatch(name -> name.equals("ADMIN") || name.equals("MANAGE"));
+    }
+
+    // Đăng xuất và vô hiệu hóa token + giải phóng khóa quầy POS của token này
     public void logout(LogoutRequest request) throws ParseException, JOSEException {
         if (request.getToken() != null && !request.getToken().isBlank()) {
+            String jti = extractTokenIdSafely(request.getToken());
             invalidateSingleToken(request.getToken(), false);
+            if (posTerminalSessionService != null && jti != null) {
+                posTerminalSessionService.releaseByTokenJti(jti);
+            }
         }
         if (request.getRefreshToken() != null && !request.getRefreshToken().isBlank()) {
             invalidateSingleToken(request.getRefreshToken(), true);
+        }
+    }
+
+    private String extractTokenIdSafely(String token) {
+        try {
+            return SignedJWT.parse(token).getJWTClaimsSet().getJWTID();
+        } catch (Exception ignored) {
+            return null;
         }
     }
 
@@ -109,6 +156,9 @@ public class AuthenticationServiceImpl implements AuthenticationService {
             InvalidatedToken invalidatedToken = InvalidatedToken.builder().id(jit).expiryTime(expiryTime).build();
 
             invalidatedTokenRepository.save(invalidatedToken);
+            if (jwtValidationCacheService != null) {
+                jwtValidationCacheService.markTokenRevoked(jit, expiryTime);
+            }
         } catch (AppException exception) {
             log.info("Token already invalid or expired");
         } catch (Exception exception) {
@@ -132,10 +182,10 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
         var verified = signedJWT.verify(verifier);
         if (!(verified && expiryTime.after(new Date())))
-            throw new AppException(ErrorCode.UNAUTHENTICATED);
+            throw new AppException(ErrorCode.UNAUTHENTICATED, "Phiên đăng nhập đã hết hạn hoặc token không hợp lệ");
 
         if (invalidatedTokenRepository.existsById(signedJWT.getJWTClaimsSet().getJWTID())) {
-            throw new AppException(ErrorCode.UNAUTHENTICATED);
+            throw new AppException(ErrorCode.UNAUTHENTICATED, "Phiên đăng nhập đã bị đăng xuất hoặc vô hiệu hóa");
         }
 
         // Validate token_type claim
@@ -164,11 +214,14 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         InvalidatedToken invalidatedToken = InvalidatedToken.builder().id(jit).expiryTime(expiryTime).build();
 
         invalidatedTokenRepository.save(invalidatedToken);
+        if (jwtValidationCacheService != null) {
+            jwtValidationCacheService.markTokenRevoked(jit, expiryTime);
+        }
 
         var username = signedJWT.getJWTClaimsSet().getSubject();
 
         var user = userRepository.findByUsername(username)
-                .orElseThrow(() -> new AppException(ErrorCode.UNAUTHENTICATED));
+                .orElseThrow(() -> new AppException(ErrorCode.UNAUTHENTICATED, "Tài khoản không còn tồn tại để gia hạn phiên đăng nhập"));
 
         if (user.getStatus() != null && user.getStatus() != UserStatus.ACTIVE) {
             log.warn("Refresh token attempt for deactivated user: {}", username);
@@ -212,14 +265,19 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         }
     }
 
-    // tao token
     private String generateToken(User user) {
+        return generateAccessTokenData(user).token();
+    }
+
+    // Tạo access token kèm metadata jti & expiresAt để gắn vào phiên POS
+    private GeneratedToken generateAccessTokenData(User user) {
         JWSHeader header = new JWSHeader(JWSAlgorithm.HS512);
 
         Instant now = Instant.now();
         Instant tokenExpiry = now.plus(validDuration, ChronoUnit.SECONDS);
+        String jti = UUID.randomUUID().toString();
         long pwdTs = user.getPasswordChangedAt() != null
-                ? user.getPasswordChangedAt().atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                ? user.getPasswordChangedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
                 : 0L;
 
         JWTClaimsSet jwtClaimsSet = new JWTClaimsSet.Builder()
@@ -227,7 +285,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
                 .issuer("backend.com")
                 .issueTime(Date.from(now))
                 .expirationTime(Date.from(tokenExpiry))
-                .jwtID(UUID.randomUUID().toString())
+                .jwtID(jti)
                 .claim("token_type", "ACCESS")
                 .claim("pwd_ts", pwdTs)
                 .claim("scope", buildScope(user))
@@ -238,12 +296,15 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
         try {
             jwsObject.sign(new MACSigner(signerKey.getBytes()));
-            return jwsObject.serialize();
+            LocalDateTime expiresAt = LocalDateTime.ofInstant(tokenExpiry, ZoneId.systemDefault());
+            return new GeneratedToken(jwsObject.serialize(), jti, expiresAt);
         } catch (JOSEException e) {
             log.error("Cannot create token", e);
             throw new AppException(ErrorCode.TOKEN_GENERATION_FAILED);
         }
     }
+
+    private record GeneratedToken(String token, String jti, LocalDateTime expiresAt) {}
 
     // Xây dựng danh sách quyền hạn của user
     private String buildScope(User user) {

@@ -132,15 +132,19 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                 // Execute standard chat and obtain response
                 AiChatResponse response = this.chat(userId, request);
 
-                // Stream content in words/tokens
-                String fullReply = response.getReply();
-                String[] words = fullReply.split("(?<=\\s)|(?<=\\n)");
+                // Stream content in words/tokens as JSON payloads to preserve spaces and newlines across SSE
+                String fullReply = response.getReply() != null ? response.getReply() : "";
+                String[] words = fullReply.split("(?<=\\s)");
 
                 for (String word : words) {
+                    if (word.isEmpty()) {
+                        continue;
+                    }
+                    String payload = objectMapper.writeValueAsString(Map.of("text", word));
                     emitter.send(SseEmitter.event()
                             .name("message")
-                            .data(word));
-                    Thread.sleep(15); // Smooth streaming pacing
+                            .data(payload));
+                    Thread.sleep(12); // Smooth streaming pacing
                 }
 
                 // Send metadata event

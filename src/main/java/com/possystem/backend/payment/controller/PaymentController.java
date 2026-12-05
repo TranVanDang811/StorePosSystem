@@ -66,7 +66,8 @@ public class PaymentController {
                         @RequestParam(required = false) String toDate,
                         @RequestParam(required = false) String status,
                         @RequestParam(required = false) String method,
-                        @RequestParam(required = false) String keyword) {
+                        @RequestParam(required = false) String keyword,
+                        @RequestParam(required = false) String terminalId) {
                 return ApiResponse.<Page<PaymentResponse>>builder()
                                 .result(paymentService.getPayments(
                                                 Math.max(0, page - 1),
@@ -75,7 +76,8 @@ public class PaymentController {
                                                 toDate,
                                                 status,
                                                 method,
-                                                keyword))
+                                                keyword,
+                                                terminalId))
                                 .build();
         }
 
@@ -86,9 +88,10 @@ public class PaymentController {
                         @RequestParam(required = false) String toDate,
                         @RequestParam(required = false) String status,
                         @RequestParam(required = false) String method,
-                        @RequestParam(required = false) String keyword) {
+                        @RequestParam(required = false) String keyword,
+                        @RequestParam(required = false) String terminalId) {
                 return ApiResponse.<PaymentSummaryResponse>builder()
-                                .result(paymentService.getPaymentSummary(fromDate, toDate, status, method, keyword))
+                                .result(paymentService.getPaymentSummary(fromDate, toDate, status, method, keyword, terminalId))
                                 .build();
         }
 

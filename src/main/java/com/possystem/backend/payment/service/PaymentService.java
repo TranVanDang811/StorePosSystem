@@ -23,6 +23,16 @@ public interface PaymentService {
             String method,
             String keyword
     );
+    Page<PaymentResponse> getPayments(
+            int page,
+            int size,
+            String fromDate,
+            String toDate,
+            String status,
+            String method,
+            String keyword,
+            String terminalId
+    );
     PaymentResponse refundItems(String paymentId, RefundRequest request);
     List<RefundRecord> getRefundHistory(String paymentId);
     PaymentResponse getPaymentById(String paymentId);
@@ -37,5 +47,13 @@ public interface PaymentService {
             String status,
             String method,
             String keyword
+    );
+    PaymentSummaryResponse getPaymentSummary(
+            String fromDate,
+            String toDate,
+            String status,
+            String method,
+            String keyword,
+            String terminalId
     );
 }

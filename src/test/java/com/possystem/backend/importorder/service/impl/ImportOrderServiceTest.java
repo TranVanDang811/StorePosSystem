@@ -223,4 +223,89 @@ class ImportOrderServiceTest {
 
         assertTrue(ex.getMessage().contains("Không thể hủy đơn hàng đã hoàn thành nhập kho"));
     }
+
+    @Test
+    @DisplayName("Unit Test: Ném ngoại lệ khi chọn trùng sản phẩm trong đơn nhập")
+    void createImportOrder_DuplicateProduct_ThrowsIllegalArgumentException() {
+        ImportOrderDetailRequest item1 = ImportOrderDetailRequest.builder()
+                .productId("prod-1")
+                .quantity(5)
+                .importPrice(BigDecimal.valueOf(50000))
+                .build();
+        ImportOrderDetailRequest item2 = ImportOrderDetailRequest.builder()
+                .productId("prod-1")
+                .quantity(3)
+                .importPrice(BigDecimal.valueOf(52000))
+                .build();
+
+        ImportOrderCreateRequest request = ImportOrderCreateRequest.builder()
+                .supplierId("sup-1")
+                .importDetails(List.of(item1, item2))
+                .build();
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> importOrderService.createImportOrder(request));
+
+        assertTrue(ex.getMessage().contains("trùng"));
+    }
+
+    @Test
+    @DisplayName("Unit Test: Không cho phép giảm SL thực nhận thấp hơn SL đã nhập kho")
+    void receiveImportOrderDetail_BelowConfirmedQuantity_ThrowsIllegalArgumentException() {
+        ImportOrderDetail detail = ImportOrderDetail.builder()
+                .id("det-1")
+                .product(testProduct)
+                .quantity(10)
+                .receivedQuantity(6)
+                .confirmedQuantity(6)
+                .importPrice(BigDecimal.valueOf(50000))
+                .build();
+
+        ImportOrder order = ImportOrder.builder()
+                .id("io-1")
+                .status(ImportStatus.PARTIALLY_IMPORTED)
+                .importDetails(List.of(detail))
+                .build();
+
+        when(importOrderRepository.findByIdWithDetails("io-1")).thenReturn(Optional.of(order));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> importOrderService.receiveImportOrderDetail("io-1", "det-1", 4));
+
+        assertTrue(ex.getMessage().contains("nhỏ hơn số lượng đã nhập kho"));
+    }
+
+    @Test
+    @DisplayName("Unit Test: Nhận đủ & chốt nhập kho trực tiếp từ phiếu DRAFT")
+    void confirmAndFinalize_WithReceiveAll_Success() {
+        ImportOrderDetail detail = ImportOrderDetail.builder()
+                .product(testProduct)
+                .quantity(10)
+                .receivedQuantity(0)
+                .confirmedQuantity(0)
+                .importPrice(BigDecimal.valueOf(70000))
+                .build();
+
+        ImportOrder order = ImportOrder.builder()
+                .id("io-2")
+                .supplier(testSupplier)
+                .status(ImportStatus.DRAFT)
+                .totalQuantity(10)
+                .importDate(LocalDateTime.now())
+                .importDetails(new ArrayList<>(List.of(detail)))
+                .build();
+
+        when(importOrderRepository.findByIdWithDetails("io-2")).thenReturn(Optional.of(order));
+        when(importOrderRepository.save(any(ImportOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(importOrderMapper.toResponse(any(ImportOrder.class))).thenReturn(
+                ImportOrderResponse.builder().id("io-2").status(ImportStatus.IMPORTED).totalConfirmedQuantity(10).build()
+        );
+
+        ImportOrderResponse response = importOrderService.confirmAndFinalize("io-2", true);
+
+        assertEquals(ImportStatus.IMPORTED, response.getStatus());
+        assertEquals(10, detail.getReceivedQuantity());
+        assertEquals(10, detail.getConfirmedQuantity());
+        assertEquals(20, testProduct.getStock());
+    }
 }

@@ -41,6 +41,8 @@ public final class ThermalReceiptRenderer {
         BigDecimal orderDiscount = order.getDiscountAmount() != null ? order.getDiscountAmount() : BigDecimal.ZERO;
         BigDecimal pointDiscount = payment.getPointDiscount() != null ? payment.getPointDiscount() : BigDecimal.ZERO;
         BigDecimal totalDiscount = orderDiscount.add(pointDiscount);
+        String terminalLabel = formatTerminalLabel(
+                payment.getTerminalId() != null ? payment.getTerminalId() : order.getTerminalId());
 
         return """
                 <html>
@@ -67,10 +69,12 @@ public final class ThermalReceiptRenderer {
                     <div class="center">
                         <h3>DANG CAP STORE</h3>
                         <div>Hotline: 0123 456 789</div>
+                        <div style="font-weight:bold; margin-top:2px;">Quay: %s</div>
                         <div>--------------------------</div>
                     </div>
 
                     <div class="section small">
+                        <div>Order: %s</div>
                         <div>Date: %s</div>
                         <div>Customer: %s</div>
                     </div>
@@ -93,7 +97,7 @@ public final class ThermalReceiptRenderer {
 
                     <div class="footer">
                         Txn: %s <br/>
-                        Staff: %s
+                        POS: %s | Staff: %s
                     </div>
 
                     <hr/>
@@ -105,6 +109,8 @@ public final class ThermalReceiptRenderer {
                 </body>
                 </html>
                 """.formatted(
+                terminalLabel,
+                order.getOrderCode() != null ? order.getOrderCode() : "-",
                 payment.getPaymentDate().format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")),
                 payment.getFullName() != null ? payment.getFullName() : "Guest",
                 items.toString(),
@@ -115,6 +121,17 @@ public final class ThermalReceiptRenderer {
                 CurrencyUtils.formatShort(payment.getCashReceived()),
                 CurrencyUtils.formatShort(payment.getChangeAmount()),
                 payment.getTransactionId(),
+                terminalLabel,
                 username);
+    }
+
+    private static String formatTerminalLabel(String terminalId) {
+        if (terminalId == null || terminalId.isBlank()) {
+            return "POS 1";
+        }
+        String upper = terminalId.trim().toUpperCase(java.util.Locale.ROOT);
+        if (upper.equals("POS_1") || upper.equals("POS1")) return "POS 1";
+        if (upper.equals("POS_2") || upper.equals("POS2")) return "POS 2";
+        return upper;
     }
 }

@@ -3,12 +3,17 @@ spring:
     activate:
       on-profile: dev
   jpa:
-    show-sql: true
+    show-sql: ${SHOW_SQL:false}
+    open-in-view: false
     hibernate:
       ddl-auto: ${JPA_DDL_AUTO:update}
     properties:
       hibernate:
-        format_sql: true
+        format_sql: ${FORMAT_SQL:false}
+        jdbc:
+          batch_size: 25
+        order_inserts: true
+        order_updates: true
 
 open:
   api:
@@ -35,9 +40,16 @@ management:
   health:
     redis:
       enabled: true
+  tracing:
+    sampling:
+      probability: ${TRACE_SAMPLING_PROBABILITY:0.1}
 
 logging:
   level:
     root: INFO
-    com.possystem.backend: DEBUG
-    org.hibernate.SQL: DEBUG
+    com.possystem.backend: ${LOG_LEVEL:INFO}
+    org.hibernate.SQL: ${HIBERNATE_SQL_LOG_LEVEL:WARN}
+
+app:
+  catalog:
+    init-enabled: ${APP_CATALOG_INIT_ENABLED:false}

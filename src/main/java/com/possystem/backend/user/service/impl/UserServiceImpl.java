@@ -1,6 +1,8 @@
 package com.possystem.backend.user.service.impl;
 
+import com.possystem.backend.auth.service.JwtValidationCacheService;
 import com.possystem.backend.common.enums.UserStatus;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.possystem.backend.common.exception.AppException;
 import com.possystem.backend.common.exception.ErrorCode;
 import com.possystem.backend.common.util.mapper.CustomerProfileMapper;
@@ -40,6 +42,7 @@ import java.util.Set;
 @Slf4j
 @Service
 @RequiredArgsConstructor
+@Transactional(readOnly = true)
 @FieldDefaults(level = AccessLevel.PRIVATE, makeFinal = true)
 public class UserServiceImpl implements UserService {
     UserMapper userMapper;
@@ -48,6 +51,9 @@ public class UserServiceImpl implements UserService {
     PasswordEncoder passwordEncoder;
     CustomerProfileMapper customerProfileMapper;
     EmployeeProfileMapper employeeProfileMapper;
+    @lombok.experimental.NonFinal
+    @Autowired(required = false)
+    JwtValidationCacheService jwtValidationCacheService;
     @Transactional
     @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
     public UserResponse createUser(UserCreationRequest request) {
@@ -200,20 +206,29 @@ public class UserServiceImpl implements UserService {
     }
 
     @PreAuthorize("hasRole('ADMIN')")
+    @Transactional
     public void deleteUser(String userId) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
         userRepository.delete(user);
+        if (jwtValidationCacheService != null) {
+            jwtValidationCacheService.evictUserAuthState(user.getUsername());
+        }
     }
 
     @PreAuthorize("hasRole('ADMIN')")
+    @Transactional
     public UserResponse changerStatus(String userId, UserStatus status) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
         user.setStatus(status);
 
-        return userMapper.toUserResponse(userRepository.save(user));
+        User saved = userRepository.save(user);
+        if (jwtValidationCacheService != null) {
+            jwtValidationCacheService.evictUserAuthState(saved.getUsername());
+        }
+        return userMapper.toUserResponse(saved);
     }
 
     @PreAuthorize("hasRole('ADMIN')")
@@ -264,6 +279,9 @@ public class UserServiceImpl implements UserService {
         user.setPassword(passwordEncoder.encode(newPassword));
         user.setPasswordChangedAt(LocalDateTime.now());
         userRepository.save(user);
+        if (jwtValidationCacheService != null) {
+            jwtValidationCacheService.evictUserAuthState(user.getUsername());
+        }
     }
 
     @org.springframework.transaction.annotation.Transactional

@@ -22,6 +22,7 @@ import java.math.RoundingMode;
 @AllArgsConstructor
 @FieldDefaults(level = AccessLevel.PRIVATE)
 @Entity
+@org.hibernate.annotations.BatchSize(size = 50)
 @Table(uniqueConstraints = @UniqueConstraint(columnNames = "product_code"))
 public class    Product extends AbstractEntity {
     @Column(name = "product_code", nullable = false)

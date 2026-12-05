@@ -24,6 +24,10 @@ public interface ImportOrderMapper {
 
     @Mapping(target = "totalReceivedQuantity",
             expression = "java(order.getTotalReceivedQuantity())")
+    @Mapping(target = "totalConfirmedQuantity",
+            expression = "java(order.getTotalConfirmedQuantity())")
+    @Mapping(target = "actualTotalPrice",
+            expression = "java(order.getActualTotalPrice())")
     @Mapping(target = "overdue",
             expression = "java(order.isOverdue())")
     @Mapping(target = "daysSinceOrder",
@@ -38,9 +42,13 @@ public interface ImportOrderMapper {
     // ===== DETAIL MAPPING =====
 
     @Mapping(target = "productId", source = "product.id")
+    @Mapping(target = "productCode", source = "product.productCode")
     @Mapping(target = "productName", source = "product.name")
+    @Mapping(target = "unit", source = "product.unit")
     @Mapping(target = "lineTotal",
-            expression = "java(detail.getImportPrice().multiply(java.math.BigDecimal.valueOf(detail.getQuantity())))")
+            expression = "java((detail.getImportPrice() != null ? detail.getImportPrice() : java.math.BigDecimal.ZERO).multiply(java.math.BigDecimal.valueOf(detail.getQuantity())))")
+    @Mapping(target = "actualLineTotal",
+            expression = "java((detail.getImportPrice() != null ? detail.getImportPrice() : java.math.BigDecimal.ZERO).multiply(java.math.BigDecimal.valueOf(detail.getConfirmedQuantity())))")
     ImportOrderDetailResponse toDetailResponse(ImportOrderDetail detail);
 
     List<ImportOrderDetailResponse> toDetailResponseList(List<ImportOrderDetail> details);

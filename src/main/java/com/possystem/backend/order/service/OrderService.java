@@ -29,10 +29,26 @@ public interface OrderService {
             String status,
             String keyword
     );
+    Page<OrderResponse> getOrders(
+            int page,
+            int size,
+            String fromDate,
+            String toDate,
+            String status,
+            String keyword,
+            String terminalId
+    );
     OrderSummaryResponse getOrderSummary(
             String fromDate,
             String toDate,
             String status,
             String keyword
+    );
+    OrderSummaryResponse getOrderSummary(
+            String fromDate,
+            String toDate,
+            String status,
+            String keyword,
+            String terminalId
     );
 }

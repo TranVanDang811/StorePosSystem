@@ -15,7 +15,7 @@ public enum ErrorCode {
     INTERNAL_SERVER_ERROR(1001, "Internal server error", HttpStatus.INTERNAL_SERVER_ERROR),
     SERVER_ERROR(1002, "Error deleting photos on Cloudinary", HttpStatus.INTERNAL_SERVER_ERROR),
     // ===== Auth errors =====
-    UNAUTHENTICATED(2001, "Unauthenticated", HttpStatus.UNAUTHORIZED),
+    UNAUTHENTICATED(2001, "Xác thực không thành công. Vui lòng đăng nhập lại", HttpStatus.UNAUTHORIZED),
     UNAUTHORIZED(2002, "You do not have permission", HttpStatus.FORBIDDEN),
     TOKEN_EXPIRED(2003, "Token expired", HttpStatus.UNAUTHORIZED),
     INVALID_TOKEN(2004, "Invalid token", HttpStatus.BAD_REQUEST),
@@ -81,6 +81,7 @@ public enum ErrorCode {
     CATEGORY_HAS_PRODUCTS(5016, "Cannot delete category containing products", HttpStatus.BAD_REQUEST),
     CATEGORY_NAME_ALREADY_EXISTS(5017, "Category name already exists", HttpStatus.BAD_REQUEST),
     SUPPLIER_HAS_DEPENDENCIES(5018, "Cannot delete supplier containing products or import orders", HttpStatus.BAD_REQUEST),
+    POS_TERMINAL_OCCUPIED(5019, "Quầy POS này đang có tài khoản khác đăng nhập hoặc mở ca", HttpStatus.CONFLICT),
     TOO_MANY_REQUESTS(6001, "Too many requests. Please try again later.", HttpStatus.TOO_MANY_REQUESTS),
     ;
     private final int code;

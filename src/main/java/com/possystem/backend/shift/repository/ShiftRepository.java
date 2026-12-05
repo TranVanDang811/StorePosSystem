@@ -17,6 +17,7 @@ public interface ShiftRepository extends JpaRepository<Shift, String>, JpaSpecif
     Optional<Shift> findByStatusAndTerminalId(ShiftStatus status, String terminalId);
     Optional<Shift> findFirstByStatusAndTerminalIdOrderByStartTimeDesc(ShiftStatus status, String terminalId);
     Optional<Shift> findFirstByStatusOrderByStartTimeDesc(ShiftStatus status);
+    Optional<Shift> findFirstByStatusAndOpenedBy_IdOrderByStartTimeDesc(ShiftStatus status, String openedById);
     List<Shift> findAllByStatus(ShiftStatus status);
     List<Shift> findAllByStatusAndTerminalId(ShiftStatus status, String terminalId);
     boolean existsByStatus(ShiftStatus status);

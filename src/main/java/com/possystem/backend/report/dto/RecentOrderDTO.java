@@ -24,6 +24,7 @@ public class RecentOrderDTO {
     Integer totalItems;
     String paymentMethod;
     String cashierName;
+    String terminalId;
 
     public RecentOrderDTO(String orderCode, BigDecimal amount, OrderStatus status, LocalDateTime createdAt) {
         this.orderCode = orderCode;

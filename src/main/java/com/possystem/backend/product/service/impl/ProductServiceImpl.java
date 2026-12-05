@@ -75,13 +75,7 @@ public class ProductServiceImpl implements ProductService {
         if (request.getProductCode() == null || request.getProductCode().isBlank()) {
             finalCode = generateNextProductCode(category.getName());
         } else {
-            finalCode = request.getProductCode().trim();
-            if (!finalCode.matches("^\\d{6}$")) {
-                throw new AppException(ErrorCode.INVALID_REQUEST, "Mã sản phẩm phải gồm đúng 6 chữ số (VD: 100001, 110001, 990001)");
-            }
-            if (productRepository.existsByProductCodeIgnoreCase(finalCode)) {
-                throw new AppException(ErrorCode.PRODUCT_CODE_EXISTED);
-            }
+            finalCode = validateProductCodeForCategory(request.getProductCode(), category, null);
         }
 
         Product product = productMapper.toProduct(request);
@@ -120,16 +114,21 @@ public class ProductServiceImpl implements ProductService {
         Product product = productRepository.findById(productId)
                 .orElseThrow(() -> new AppException(ErrorCode.PRODUCT_NOT_FOUND));
 
+        Category targetCategory = product.getCategory();
+        if (request.getCategoryName() != null && !request.getCategoryName().isBlank()) {
+            targetCategory = categoryRepository.findByName(request.getCategoryName().trim())
+                    .orElseThrow(() -> new AppException(ErrorCode.CATEGORY_NOT_FOUND, "Category not found: " + request.getCategoryName()));
+            product.setCategory(targetCategory);
+        }
+
         if (request.getProductCode() != null && !request.getProductCode().isBlank()) {
-            String newCode = request.getProductCode().trim();
-            if (!newCode.matches("^\\d{6}$")) {
-                throw new AppException(ErrorCode.INVALID_REQUEST, "Mã sản phẩm phải gồm đúng 6 chữ số (VD: 100001, 110001, 990001)");
-            }
-            if (!newCode.equalsIgnoreCase(product.getProductCode())
-                    && productRepository.existsByProductCodeIgnoreCase(newCode)) {
-                throw new AppException(ErrorCode.PRODUCT_CODE_EXISTED);
-            }
+            String newCode = validateProductCodeForCategory(request.getProductCode(), targetCategory, product.getProductCode());
             product.setProductCode(newCode);
+        } else if (targetCategory != null) {
+            String expectedPrefix = categoryService.getEffectivePrefix(targetCategory);
+            if (product.getProductCode() == null || !product.getProductCode().startsWith(expectedPrefix)) {
+                product.setProductCode(generateNextProductCode(targetCategory.getName()));
+            }
         }
 
         if (request.getName() != null && !request.getName().isBlank()) {
@@ -159,12 +158,6 @@ public class ProductServiceImpl implements ProductService {
             } else if (newStock > 0 && product.getStatus() == ProductStatus.OUT_OF_STOCK) {
                 product.setStatus(ProductStatus.ACTIVE);
             }
-        }
-
-        if (request.getCategoryName() != null && !request.getCategoryName().isBlank()) {
-            Category category = categoryRepository.findByName(request.getCategoryName().trim())
-                    .orElseThrow(() -> new AppException(ErrorCode.CATEGORY_NOT_FOUND, "Category not found: " + request.getCategoryName()));
-            product.setCategory(category);
         }
 
         if (request.getSupplierName() != null && !request.getSupplierName().isBlank()) {
@@ -431,6 +424,30 @@ public class ProductServiceImpl implements ProductService {
         if (s == null) return null;
         String t = s.trim();
         return t.isBlank() ? null : t;
+    }
+
+    /**
+     * Xác thực mã sản phẩm 6 chữ số, khớp tiền tố danh mục (99 cho Nguyên liệu, 11/12/... theo danh mục) và không trùng lặp.
+     */
+    private String validateProductCodeForCategory(String rawCode, Category category, String existingCode) {
+        String code = rawCode.trim();
+        if (!code.matches("^\\d{6}$")) {
+            throw new AppException(ErrorCode.INVALID_REQUEST,
+                    "Mã sản phẩm phải gồm đúng 6 chữ số (VD: Nguyên liệu 990001, Danh mục 1: 110001, Danh mục 2: 120001)");
+        }
+        if (category != null) {
+            String expectedPrefix = categoryService.getEffectivePrefix(category);
+            if (!code.startsWith(expectedPrefix)) {
+                throw new AppException(ErrorCode.INVALID_REQUEST,
+                        String.format("Mã sản phẩm thuộc danh mục '%s' phải bắt đầu bằng '%s' và gồm đúng 6 chữ số (VD: %s0001, %s0002)",
+                                category.getName(), expectedPrefix, expectedPrefix, expectedPrefix));
+            }
+        }
+        boolean isChanged = existingCode == null || !code.equalsIgnoreCase(existingCode);
+        if (isChanged && productRepository.existsByProductCodeIgnoreCase(code)) {
+            throw new AppException(ErrorCode.PRODUCT_CODE_EXISTED);
+        }
+        return code;
     }
 
     @Override
