@@ -5,6 +5,7 @@ import com.possystem.backend.payment.dto.WebhookPaymentPayload;
 import com.possystem.backend.payment.dto.WebhookResult;
 import com.possystem.backend.payment.entity.WebhookEvent;
 import com.possystem.backend.payment.service.PaymentWebhookService;
+import com.possystem.backend.payment.service.WebhookSignatureVerifier;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.AccessLevel;
@@ -26,15 +27,21 @@ import java.util.Map;
 public class PaymentWebhookController {
 
     PaymentWebhookService paymentWebhookService;
+    WebhookSignatureVerifier webhookSignatureVerifier;
 
     @PostMapping
     @Operation(summary = "Tiếp nhận webhook thanh toán chung có hỗ trợ Idempotency-Key")
     public ResponseEntity<ApiResponse<WebhookResult>> handleGenericWebhook(
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKeyHeader,
             @RequestHeader(value = "X-Idempotency-Key", required = false) String xIdempotencyKeyHeader,
+            @RequestHeader(value = "X-Webhook-Signature", required = false) String webhookSignature,
+            @RequestHeader(value = "X-Hub-Signature-256", required = false) String hubSignature,
             @RequestParam(value = "provider", defaultValue = "GENERIC") String provider,
             @RequestBody WebhookPaymentPayload payload
     ) {
+        String sig = webhookSignature != null ? webhookSignature : hubSignature;
+        webhookSignatureVerifier.verifyOrThrow(provider, sig, payload);
+
         String key = idempotencyKeyHeader != null ? idempotencyKeyHeader : xIdempotencyKeyHeader;
         WebhookResult result = paymentWebhookService.processWebhook(provider, key, payload);
 
@@ -49,8 +56,13 @@ public class PaymentWebhookController {
     @Operation(summary = "Webhook tiếp nhận thông báo biến động số dư VietQR / Chuyển khoản ngân hàng")
     public ResponseEntity<ApiResponse<WebhookResult>> handleVietQrWebhook(
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestHeader(value = "X-Webhook-Signature", required = false) String webhookSignature,
+            @RequestHeader(value = "X-Hub-Signature-256", required = false) String hubSignature,
             @RequestBody WebhookPaymentPayload payload
     ) {
+        String sig = webhookSignature != null ? webhookSignature : hubSignature;
+        webhookSignatureVerifier.verifyOrThrow("VIETQR", sig, payload);
+
         payload.setPaymentMethod("BANK_TRANSFER");
         payload.setProvider("VIETQR");
         WebhookResult result = paymentWebhookService.processWebhook("VIETQR", idempotencyKey, payload);
@@ -66,8 +78,13 @@ public class PaymentWebhookController {
     @Operation(summary = "Webhook IPN tiếp nhận thanh toán VNPay QR / Cổng thẻ nội địa")
     public ResponseEntity<ApiResponse<WebhookResult>> handleVnPayWebhook(
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestHeader(value = "X-Webhook-Signature", required = false) String webhookSignature,
+            @RequestHeader(value = "X-Hub-Signature-256", required = false) String hubSignature,
             @RequestBody WebhookPaymentPayload payload
     ) {
+        String sig = webhookSignature != null ? webhookSignature : hubSignature;
+        webhookSignatureVerifier.verifyOrThrow("VNPAY", sig, payload);
+
         payload.setPaymentMethod("VNPAY");
         payload.setProvider("VNPAY");
         WebhookResult result = paymentWebhookService.processWebhook("VNPAY", idempotencyKey, payload);
@@ -83,8 +100,13 @@ public class PaymentWebhookController {
     @Operation(summary = "Webhook IPN tiếp nhận thanh toán Ví MoMo")
     public ResponseEntity<ApiResponse<WebhookResult>> handleMoMoWebhook(
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestHeader(value = "X-Webhook-Signature", required = false) String webhookSignature,
+            @RequestHeader(value = "X-Hub-Signature-256", required = false) String hubSignature,
             @RequestBody WebhookPaymentPayload payload
     ) {
+        String sig = webhookSignature != null ? webhookSignature : hubSignature;
+        webhookSignatureVerifier.verifyOrThrow("MOMO", sig, payload);
+
         payload.setPaymentMethod("MOMO");
         payload.setProvider("MOMO");
         WebhookResult result = paymentWebhookService.processWebhook("MOMO", idempotencyKey, payload);

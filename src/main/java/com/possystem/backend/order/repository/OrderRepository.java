@@ -26,29 +26,32 @@ public interface OrderRepository extends JpaRepository<Orders, String> {
     List<Orders> findByCreatedAtBetween(LocalDateTime start, LocalDateTime end);
 
     @Query("""
-            SELECT p.name AS productName, SUM(od.quantity) AS totalQuantity, SUM(od.totalPrice) AS totalRevenue,
+            SELECT p.name AS productName, SUM(od.quantity - od.refundedQuantity) AS totalQuantity, SUM(CASE WHEN od.quantity > 0 THEN (od.totalPrice * (od.quantity - od.refundedQuantity)) / od.quantity ELSE 0 END) AS totalRevenue,
                    COALESCE(c.name, 'Đồ uống') AS categoryName, p.imageUrl AS imageUrl, p.price AS price, p.stock AS currentStock, p.id AS productId
             FROM Orders o
             JOIN o.orderDetails od
             JOIN od.product p
             LEFT JOIN p.category c
-            WHERE DATE(o.createdAt) = :date
+            WHERE FUNCTION('DATE', COALESCE(o.createdAt, o.updatedAt)) = :date
               AND o.status = com.possystem.backend.common.enums.OrderStatus.PAID
             GROUP BY p.id, p.name, c.name, p.imageUrl, p.price, p.stock
+            HAVING SUM(od.quantity - od.refundedQuantity) > 0
             ORDER BY totalQuantity DESC
             """)
     List<Object[]> findTopSellingProducts(@Param("date") LocalDate date);
 
     @Query("""
-            SELECT p.name AS productName, SUM(od.quantity) AS totalQuantity, SUM(od.totalPrice) AS totalRevenue,
+            SELECT p.name AS productName, SUM(od.quantity - od.refundedQuantity) AS totalQuantity, SUM(CASE WHEN od.quantity > 0 THEN (od.totalPrice * (od.quantity - od.refundedQuantity)) / od.quantity ELSE 0 END) AS totalRevenue,
                    COALESCE(c.name, 'Đồ uống') AS categoryName, p.imageUrl AS imageUrl, p.price AS price, p.stock AS currentStock, p.id AS productId
             FROM Orders o
             JOIN o.orderDetails od
             JOIN od.product p
             LEFT JOIN p.category c
-            WHERE o.createdAt >= :startDate AND o.createdAt < :endDate
+            WHERE COALESCE(o.createdAt, o.updatedAt) >= :startDate
+              AND COALESCE(o.createdAt, o.updatedAt) < :endDate
               AND o.status = com.possystem.backend.common.enums.OrderStatus.PAID
             GROUP BY p.id, p.name, c.name, p.imageUrl, p.price, p.stock
+            HAVING SUM(od.quantity - od.refundedQuantity) > 0
             ORDER BY totalQuantity DESC
             """)
     List<Object[]> findTopSellingProductsBetween(
@@ -56,16 +59,17 @@ public interface OrderRepository extends JpaRepository<Orders, String> {
             @Param("endDate") LocalDateTime endDate);
 
     @Query("""
-            SELECT p.name, SUM(od.quantity) AS totalQuantity, SUM(od.totalPrice) AS totalRevenue,
+            SELECT p.name, SUM(od.quantity - od.refundedQuantity) AS totalQuantity, SUM(CASE WHEN od.quantity > 0 THEN (od.totalPrice * (od.quantity - od.refundedQuantity)) / od.quantity ELSE 0 END) AS totalRevenue,
                    COALESCE(c.name, 'Đồ uống') AS categoryName, p.imageUrl AS imageUrl, p.price AS price, p.stock AS currentStock, p.id AS productId
             FROM OrderDetail od
             JOIN od.product p
             LEFT JOIN p.category c
             JOIN od.order o
-            WHERE FUNCTION('MONTH', o.createdAt) = :#{#month.monthValue}
-              AND FUNCTION('YEAR', o.createdAt) = :#{#month.year}
+            WHERE FUNCTION('MONTH', COALESCE(o.createdAt, o.updatedAt)) = :#{#month.monthValue}
+              AND FUNCTION('YEAR', COALESCE(o.createdAt, o.updatedAt)) = :#{#month.year}
               AND o.status = com.possystem.backend.common.enums.OrderStatus.PAID
             GROUP BY p.id, p.name, c.name, p.imageUrl, p.price, p.stock
+            HAVING SUM(od.quantity - od.refundedQuantity) > 0
             ORDER BY totalQuantity DESC
             """)
     List<Object[]> findTopSellingProductsByMonth(@Param("month") YearMonth month);

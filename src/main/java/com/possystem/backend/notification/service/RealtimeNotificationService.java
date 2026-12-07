@@ -72,6 +72,30 @@ public class RealtimeNotificationService {
         }
     }
 
+    public void broadcastAutoReorderAlert(int createdCount, int updatedCount, int productCount) {
+        String destination = "/topic/inventory";
+        RealtimeEventMessage<Object> message = RealtimeEventMessage.builder()
+                .eventType("AUTO_REORDER_CREATED")
+                .channel("INVENTORY")
+                .message(String.format(
+                        "Hệ thống tự động đề xuất nhập hàng cho %d mặt hàng (%d phiếu mới, %d phiếu cập nhật).",
+                        productCount, createdCount, updatedCount))
+                .timestamp(LocalDateTime.now())
+                .payload(java.util.Map.of(
+                        "createdCount", createdCount,
+                        "updatedCount", updatedCount,
+                        "productCount", productCount
+                ))
+                .build();
+
+        try {
+            messagingTemplate.convertAndSend(destination, message);
+            log.info("Broadcasted auto-reorder event to {}", destination);
+        } catch (Exception e) {
+            log.warn("Không thể gửi WebSocket notification tự động nhập hàng: {}", e.getMessage());
+        }
+    }
+
     public void broadcastShiftUpdate(String eventType, Object shiftData) {
         String destination = "/topic/shifts";
         RealtimeEventMessage<Object> message = RealtimeEventMessage.builder()

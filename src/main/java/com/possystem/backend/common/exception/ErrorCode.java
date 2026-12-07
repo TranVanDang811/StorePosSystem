@@ -82,6 +82,10 @@ public enum ErrorCode {
     CATEGORY_NAME_ALREADY_EXISTS(5017, "Category name already exists", HttpStatus.BAD_REQUEST),
     SUPPLIER_HAS_DEPENDENCIES(5018, "Cannot delete supplier containing products or import orders", HttpStatus.BAD_REQUEST),
     POS_TERMINAL_OCCUPIED(5019, "Quầy POS này đang có tài khoản khác đăng nhập hoặc mở ca", HttpStatus.CONFLICT),
+    PHONE_ALREADY_EXISTS(5020, "Số điện thoại đã được sử dụng cho tài khoản khác", HttpStatus.CONFLICT),
+    SELF_LOYALTY_DAILY_LIMIT_EXCEEDED(5021, "Tài khoản nhân viên đã đạt giới hạn tự tích/đổi điểm hôm nay (tối đa 2 đơn/ngày). Nếu là khách vãng lai, vui lòng xóa SĐT trước khi thanh toán.", HttpStatus.BAD_REQUEST),
+    LOYALTY_DAILY_LIMIT_EXCEEDED(5022, "Số điện thoại này đã đạt giới hạn tích điểm trong ngày (tối đa 4 đơn/ngày) để chống gian lận. Nếu là khách vãng lai, vui lòng xóa SĐT hoặc liên hệ Quản lý.", HttpStatus.BAD_REQUEST),
+    LOYALTY_ADJUSTMENT_INVALID(5023, "Số điểm điều chỉnh không hợp lệ hoặc vượt quá số dư hiện tại", HttpStatus.BAD_REQUEST),
     TOO_MANY_REQUESTS(6001, "Too many requests. Please try again later.", HttpStatus.TOO_MANY_REQUESTS),
     ;
     private final int code;

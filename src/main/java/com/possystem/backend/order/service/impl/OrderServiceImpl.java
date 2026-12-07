@@ -2,6 +2,8 @@ package com.possystem.backend.order.service.impl;
 
 import com.possystem.backend.common.cache.CacheInvalidationService;
 import com.possystem.backend.common.enums.OrderStatus;
+import com.possystem.backend.common.enums.ProductStatus;
+import com.possystem.backend.common.enums.ProductType;
 import com.possystem.backend.common.observability.PosBusinessMetrics;
 import com.possystem.backend.common.enums.ShiftStatus;
 import com.possystem.backend.common.exception.AppException;
@@ -76,15 +78,17 @@ public class OrderServiceImpl implements OrderService {
     @Transactional
     public OrderResponse createOrder(OrderRequest request) {
 
-        // Kiểm tra ca làm việc đang mở (Shift Guarding) - Hỗ trợ đa quầy
-        // (multi-terminal)
-        if (!shiftRepository.existsByStatus(ShiftStatus.OPEN)) {
-            throw new AppException(ErrorCode.NO_OPENED_SHIFT);
-        }
-
         String terminalId = (request.getTerminalId() != null && !request.getTerminalId().isBlank())
                 ? request.getTerminalId().trim().toUpperCase(java.util.Locale.ROOT)
                 : "POS_1";
+
+        // Kiểm tra ca làm việc đang mở (Shift Guarding) - Kiểm tra theo quầy khi terminalId được chỉ định
+        boolean hasOpenShift = (request.getTerminalId() != null && !request.getTerminalId().isBlank())
+                ? shiftRepository.existsByStatusAndTerminalId(ShiftStatus.OPEN, terminalId)
+                : shiftRepository.existsByStatus(ShiftStatus.OPEN);
+        if (!hasOpenShift) {
+            throw new AppException(ErrorCode.NO_OPENED_SHIFT);
+        }
 
         // Khởi tạo đơn hàng
         Orders order = Orders.builder()
@@ -96,33 +100,13 @@ public class OrderServiceImpl implements OrderService {
                 .finalAmount(BigDecimal.ZERO)
                 .build();
 
-        // Batch fetch tất cả sản phẩm trong 1 query (tránh N+1)
-        Set<String> productIds = request.getOrderDetails().stream()
-                .map(OrderDetailRequest::getProductId)
-                .collect(Collectors.toSet());
+        // Gộp dòng trùng productId (tránh vi phạm uq_order_detail_order_product) và batch fetch sản phẩm
+        Map<String, OrderDetailRequest> mergedRequests = mergeOrderDetailRequests(request.getOrderDetails());
+        Set<String> productIds = mergedRequests.keySet();
         Map<String, Product> productMap = productRepository.findAllById(productIds).stream()
                 .collect(Collectors.toMap(Product::getId, p -> p));
 
-        // Tính tổng tiền sản phẩm
-        Set<OrderDetail> orderDetails = request.getOrderDetails().stream()
-                .map(detailRequest -> {
-                    Product product = productMap.get(detailRequest.getProductId());
-                    if (product == null) {
-                        throw new AppException(ErrorCode.PRODUCT_NOT_FOUND);
-                    }
-
-                    BigDecimal totalPrice = product.getPrice()
-                            .multiply(BigDecimal.valueOf(detailRequest.getQuantity()));
-
-                    return OrderDetail.builder()
-                            .order(order)
-                            .product(product)
-                            .quantity(detailRequest.getQuantity())
-                            .totalPrice(totalPrice)
-                            .price(product.getPrice())
-                            .build();
-                })
-                .collect(Collectors.toSet());
+        Set<OrderDetail> orderDetails = buildValidatedOrderDetails(order, mergedRequests.values(), productMap);
 
         BigDecimal totalPrice = orderDetails.stream()
                 .map(OrderDetail::getTotalPrice)
@@ -439,27 +423,18 @@ public class OrderServiceImpl implements OrderService {
             throw new AppException(ErrorCode.ORDER_ALREADY_PAID);
         }
 
-        order.getOrderDetails().clear();
+        if (order.getOrderDetails() == null) {
+            order.setOrderDetails(new java.util.HashSet<>());
+        } else {
+            order.getOrderDetails().clear();
+        }
 
-        Set<OrderDetail> details = request.getOrderDetails()
-                .stream()
-                .map(d -> {
-                    Product product = productRepository.findById(d.getProductId())
-                            .orElseThrow(() -> new AppException(ErrorCode.PRODUCT_NOT_FOUND));
+        Map<String, OrderDetailRequest> mergedRequests = mergeOrderDetailRequests(request.getOrderDetails());
+        Map<String, Product> productMap = productRepository.findAllById(mergedRequests.keySet()).stream()
+                .collect(Collectors.toMap(Product::getId, p -> p));
 
-                    BigDecimal itemTotal = product.getPrice()
-                            .multiply(BigDecimal.valueOf(d.getQuantity()));
-
-                    return OrderDetail.builder()
-                            .order(order)
-                            .product(product)
-                            .quantity(d.getQuantity())
-                            .totalPrice(itemTotal)
-                            .price(product.getPrice())
-                            .build();
-                }).collect(Collectors.toSet());
-
-        order.setOrderDetails(details);
+        Set<OrderDetail> details = buildValidatedOrderDetails(order, mergedRequests.values(), productMap);
+        order.getOrderDetails().addAll(details);
 
         BigDecimal totalPrice = details.stream()
                 .map(OrderDetail::getTotalPrice)
@@ -469,6 +444,9 @@ public class OrderServiceImpl implements OrderService {
 
         if (request.getDiscountCode() != null && !request.getDiscountCode().isBlank()) {
             discountService.applyDiscountCode(order, request.getDiscountCode());
+        } else {
+            order.setDiscountCode(null);
+            order.setDiscountAmount(BigDecimal.ZERO);
         }
 
         BigDecimal discountAmount = order.getDiscountAmount() != null ? order.getDiscountAmount() : BigDecimal.ZERO;
@@ -519,6 +497,71 @@ public class OrderServiceImpl implements OrderService {
             }
         }
         return page;
+    }
+
+    private Map<String, OrderDetailRequest> mergeOrderDetailRequests(List<OrderDetailRequest> rawDetails) {
+        Map<String, OrderDetailRequest> merged = new java.util.LinkedHashMap<>();
+        if (rawDetails == null) {
+            return merged;
+        }
+        for (OrderDetailRequest d : rawDetails) {
+            if (d == null || d.getProductId() == null) continue;
+            merged.merge(d.getProductId(), d, (existing, incoming) -> {
+                String mergedNote = existing.getNote();
+                if (incoming.getNote() != null && !incoming.getNote().isBlank()) {
+                    mergedNote = (mergedNote == null || mergedNote.isBlank())
+                            ? incoming.getNote().trim()
+                            : mergedNote + "; " + incoming.getNote().trim();
+                }
+                return OrderDetailRequest.builder()
+                        .productId(existing.getProductId())
+                        .quantity((existing.getQuantity() != null ? existing.getQuantity() : 0)
+                                + (incoming.getQuantity() != null ? incoming.getQuantity() : 0))
+                        .note(mergedNote)
+                        .build();
+            });
+        }
+        return merged;
+    }
+
+    private Set<OrderDetail> buildValidatedOrderDetails(
+            Orders order,
+            java.util.Collection<OrderDetailRequest> detailRequests,
+            Map<String, Product> productMap) {
+        return detailRequests.stream()
+                .map(detailRequest -> {
+                    Product product = productMap.get(detailRequest.getProductId());
+                    if (product == null) {
+                        throw new AppException(ErrorCode.PRODUCT_NOT_FOUND);
+                    }
+                    if (product.getStatus() == ProductStatus.DISCONTINUED) {
+                        throw new AppException(ErrorCode.PRODUCT_DISCONTINUED,
+                                "Sản phẩm '" + product.getName() + "' đã ngừng kinh doanh.");
+                    }
+                    if (product.getProductType() == ProductType.INGREDIENT) {
+                        throw new AppException(ErrorCode.INVALID_REQUEST,
+                                "Không thể bán trực tiếp nguyên liệu thô: " + product.getName());
+                    }
+
+                    BigDecimal unitPrice = product.getPrice() != null ? product.getPrice() : BigDecimal.ZERO;
+                    BigDecimal lineTotal = unitPrice.multiply(BigDecimal.valueOf(detailRequest.getQuantity()));
+                    String cleanNote = detailRequest.getNote() != null && !detailRequest.getNote().isBlank()
+                            ? detailRequest.getNote().trim()
+                            : null;
+                    if (cleanNote != null && cleanNote.length() > 255) {
+                        cleanNote = cleanNote.substring(0, 255);
+                    }
+
+                    return OrderDetail.builder()
+                            .order(order)
+                            .product(product)
+                            .quantity(detailRequest.getQuantity())
+                            .totalPrice(lineTotal)
+                            .price(unitPrice)
+                            .note(cleanNote)
+                            .build();
+                })
+                .collect(Collectors.toSet());
     }
 
     private String normalizeTerminalFilter(String terminalId) {

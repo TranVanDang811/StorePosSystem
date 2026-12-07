@@ -147,11 +147,12 @@ public class PosBusinessAiTools {
         long outCount = productRepository.countOutOfStock();
         long lowCount = productRepository.countLowStock(threshold);
 
-        List<Product> allProducts = productRepository.findAll();
+        List<Product> lowAndOutProducts = productRepository.findLowOrOutOfStockProducts(
+                threshold, org.springframework.data.domain.PageRequest.of(0, 50));
         List<InventoryStatusDto.StockItem> outList = new ArrayList<>();
         List<InventoryStatusDto.StockItem> lowList = new ArrayList<>();
 
-        for (Product p : allProducts) {
+        for (Product p : lowAndOutProducts) {
             if (p.getStatus() == ProductStatus.DISCONTINUED) {
                 continue;
             }
@@ -196,14 +197,17 @@ public class PosBusinessAiTools {
         if (shiftCode != null && !shiftCode.isBlank()) {
             shift = shiftRepository.findByShiftCode(shiftCode).orElse(null);
         } else if (terminalId != null && !terminalId.isBlank()) {
-            shift = shiftRepository.findByStatusAndTerminalId(ShiftStatus.OPEN, terminalId).orElse(null);
+            String normalizedTerminal = terminalId.trim().toUpperCase(Locale.ROOT);
+            shift = shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(ShiftStatus.OPEN, normalizedTerminal).orElse(null);
         } else {
-            shift = shiftRepository.findByStatus(ShiftStatus.OPEN).orElse(null);
+            shift = shiftRepository.findFirstByStatusOrderByStartTimeDesc(ShiftStatus.OPEN).orElse(null);
         }
 
         // Fallback to latest closed shift if no open shift found
         if (shift == null) {
-            shift = shiftRepository.findTopByStatusOrderByEndTimeDesc(ShiftStatus.CLOSED).orElse(null);
+            shift = (terminalId != null && !terminalId.isBlank())
+                    ? shiftRepository.findTopByStatusAndTerminalIdOrderByEndTimeDesc(ShiftStatus.CLOSED, terminalId.trim().toUpperCase(Locale.ROOT)).orElse(null)
+                    : shiftRepository.findTopByStatusOrderByEndTimeDesc(ShiftStatus.CLOSED).orElse(null);
         }
 
         if (shift == null) {
@@ -211,7 +215,7 @@ public class PosBusinessAiTools {
                     .shiftCode("N/A")
                     .status("NO_SHIFT")
                     .cashierName("N/A")
-                    .terminalId(terminalId != null ? terminalId : "POS-01")
+                    .terminalId(terminalId != null ? terminalId : "POS_1")
                     .startTime(LocalDateTime.now())
                     .initialCash(BigDecimal.ZERO)
                     .cashSales(BigDecimal.ZERO)
@@ -222,12 +226,13 @@ public class PosBusinessAiTools {
 
         LocalDateTime shiftStart = shift.getStartTime();
         LocalDateTime shiftEnd = shift.getEndTime() != null ? shift.getEndTime() : LocalDateTime.now();
+        String shiftTerminal = shift.getTerminalId();
 
-        BigDecimal cashSales = Optional.ofNullable(paymentRepository.sumCashByShift(shiftStart, shiftEnd))
+        BigDecimal cashSales = Optional.ofNullable(paymentRepository.sumCashByShiftAndTerminal(shiftStart, shiftEnd, shiftTerminal))
                 .orElse(BigDecimal.ZERO);
         BigDecimal totalRevenue = Optional.ofNullable(paymentRepository.getRevenueBetween(shiftStart, shiftEnd))
                 .orElse(BigDecimal.ZERO);
-        long orders = paymentRepository.countPaidOrders(shiftStart, shiftEnd);
+        long orders = paymentRepository.countPaidOrdersByTerminal(shiftStart, shiftEnd, shiftTerminal);
 
         String cashierName = shift.getOpenedBy() != null ? shift.getOpenedBy().getFullName()
                 : (shift.getClosedBy() != null ? shift.getClosedBy().getFullName() : "Thu ngân");

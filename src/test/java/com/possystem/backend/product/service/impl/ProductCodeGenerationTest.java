@@ -13,10 +13,18 @@ import com.possystem.backend.common.service.CloudinaryService;
 import com.possystem.backend.common.util.mapper.ProductMapper;
 import com.possystem.backend.importorder.repository.ImportOrderDetailRepository;
 import com.possystem.backend.order.repository.OrderDetailRepository;
+import com.possystem.backend.common.enums.ProductStatus;
+import com.possystem.backend.common.enums.ProductType;
+import com.possystem.backend.product.dto.AutoReorderSettingsRequest;
+import com.possystem.backend.product.dto.ProductRecipeItemRequest;
+import com.possystem.backend.product.dto.ProductRecipeUpdateRequest;
 import com.possystem.backend.product.dto.ProductRequest;
 import com.possystem.backend.product.dto.ProductResponse;
 import com.possystem.backend.product.entity.Product;
+import com.possystem.backend.product.entity.ProductRecipe;
+import com.possystem.backend.product.repository.ProductRecipeRepository;
 import com.possystem.backend.product.repository.ProductRepository;
+import org.springframework.test.util.ReflectionTestUtils;
 import com.possystem.backend.product.repository.StockMovementRepository;
 import com.possystem.backend.supplier.entity.Supplier;
 import com.possystem.backend.supplier.repository.SupplierRepository;
@@ -44,6 +52,7 @@ class ProductCodeGenerationTest {
     @Mock CategoryService categoryService;
     @Mock SupplierRepository supplierRepository;
     @Mock ProductRepository productRepository;
+    @Mock ProductRecipeRepository productRecipeRepository;
     @Mock CloudinaryService cloudinaryService;
     @Mock ProductMapper productMapper;
     @Mock OrderDetailRepository orderDetailRepository;
@@ -89,6 +98,7 @@ class ProductCodeGenerationTest {
                 .name("NPP Test")
                 .build();
         supplier.setId("sup-01");
+        ReflectionTestUtils.setField(productService, "productRecipeRepository", productRecipeRepository);
     }
 
     @Test
@@ -263,5 +273,156 @@ class ProductCodeGenerationTest {
         AppException ex = assertThrows(AppException.class, () -> productService.create(req, null));
         assertEquals(ErrorCode.INVALID_REQUEST, ex.getErrorCode());
         assertTrue(ex.getMessage().contains("11"));
+    }
+
+    @Test
+    @DisplayName("10. Auto-Reorder: Chỉ cập nhật min/target/packSize/enabled mà giữ nguyên thông tin sản phẩm")
+    void updateAutoReorderSettings_updatesThresholdsWithoutMutatingProductInfo() {
+        Product existing = Product.builder()
+                .productCode("110001")
+                .name("Cà Phê Sữa")
+                .price(BigDecimal.valueOf(35000))
+                .cost(BigDecimal.valueOf(12000))
+                .stock(20)
+                .autoReorderEnabled(false)
+                .minStock(5)
+                .targetStock(15)
+                .packSize(1)
+                .build();
+        existing.setId("prod-1");
+
+        AutoReorderSettingsRequest req = AutoReorderSettingsRequest.builder()
+                .autoReorderEnabled(true)
+                .minStock(12)
+                .targetStock(48)
+                .packSize(6)
+                .build();
+
+        when(productRepository.findById("prod-1")).thenReturn(Optional.of(existing));
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(productMapper.toProductResponse(any(Product.class))).thenAnswer(inv -> {
+            Product p = inv.getArgument(0);
+            return ProductResponse.builder()
+                    .id(p.getId())
+                    .name(p.getName())
+                    .price(p.getPrice())
+                    .autoReorderEnabled(p.getAutoReorderEnabled())
+                    .minStock(p.getMinStock())
+                    .targetStock(p.getTargetStock())
+                    .packSize(p.getPackSize())
+                    .build();
+        });
+
+        ProductResponse res = productService.updateAutoReorderSettings("prod-1", req);
+
+        assertEquals(Boolean.TRUE, res.getAutoReorderEnabled());
+        assertEquals(12, res.getMinStock());
+        assertEquals(48, res.getTargetStock());
+        assertEquals(6, res.getPackSize());
+        assertEquals("Cà Phê Sữa", existing.getName());
+        assertEquals(0, BigDecimal.valueOf(35000).compareTo(existing.getPrice()));
+        assertEquals(20, existing.getStock());
+        verify(cacheInvalidationService, times(1)).evictProductCaches();
+    }
+
+    @Test
+    @DisplayName("11. Auto-Reorder: Từ chối khi mức tồn mục tiêu (Target/Max) nhỏ hơn ngưỡng Min")
+    void updateAutoReorderSettings_whenTargetLessThanMin_throwsIllegalArgumentException() {
+        Product existing = Product.builder()
+                .productCode("110001")
+                .name("Cà Phê Sữa")
+                .minStock(5)
+                .targetStock(20)
+                .build();
+        existing.setId("prod-2");
+
+        AutoReorderSettingsRequest req = AutoReorderSettingsRequest.builder()
+                .autoReorderEnabled(true)
+                .minStock(30)
+                .targetStock(20)
+                .packSize(1)
+                .build();
+
+        when(productRepository.findById("prod-2")).thenReturn(Optional.of(existing));
+
+        assertThrows(IllegalArgumentException.class, () ->
+                productService.updateAutoReorderSettings("prod-2", req));
+        verify(productRepository, never()).save(any(Product.class));
+    }
+
+    @Test
+    @DisplayName("12. BOM Recipe: Lưu công thức pha chế tự chuyển sang PREPARED, tính số ly pha được & giá vốn nguyên liệu")
+    void updateProductRecipes_setsPreparedTypeCalculatesRecipeCostAndAvailableServings() {
+        Product drink = Product.builder()
+                .productCode("110001")
+                .name("Cà Phê Đen Đá")
+                .price(BigDecimal.valueOf(25000))
+                .stock(0)
+                .status(ProductStatus.OUT_OF_STOCK)
+                .productType(ProductType.READY_TO_SELL)
+                .build();
+        drink.setId("prod-drink");
+
+        Product bean = Product.builder()
+                .productCode("990001")
+                .name("Cà Phê Hạt (kg)")
+                .cost(BigDecimal.valueOf(180000))
+                .unit("kg")
+                .recipeUnit("g")
+                .conversionFactor(BigDecimal.valueOf(1000))
+                .fractionalUsed(BigDecimal.ZERO)
+                .stock(2) // 2000g -> đủ 100 ly (20g/ly)
+                .productType(ProductType.INGREDIENT)
+                .build();
+        bean.setId("ing-bean");
+
+        Product cup = Product.builder()
+                .productCode("990011")
+                .name("Ly Giấy 500ml")
+                .cost(BigDecimal.valueOf(50000))
+                .unit("cây")
+                .recipeUnit("cái")
+                .conversionFactor(BigDecimal.valueOf(50))
+                .fractionalUsed(BigDecimal.ZERO)
+                .stock(1) // 50 cái -> đủ 50 ly (1 cái/ly) => bottleneck = 50 ly
+                .productType(ProductType.INGREDIENT)
+                .build();
+        cup.setId("ing-cup");
+
+        ProductRecipeUpdateRequest req = ProductRecipeUpdateRequest.builder()
+                .items(List.of(
+                        ProductRecipeItemRequest.builder().ingredientId("ing-bean").quantityRequired(BigDecimal.valueOf(20)).unit("g").build(),
+                        ProductRecipeItemRequest.builder().ingredientId("ing-cup").quantityRequired(BigDecimal.ONE).unit("cái").build()
+                ))
+                .build();
+
+        when(productRepository.findById("prod-drink")).thenReturn(Optional.of(drink));
+        when(productRepository.findById("ing-bean")).thenReturn(Optional.of(bean));
+        when(productRepository.findById("ing-cup")).thenReturn(Optional.of(cup));
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(productRecipeRepository.findByProduct_IdIn(List.of("prod-drink"))).thenReturn(List.of(
+                ProductRecipe.builder().product(drink).ingredient(bean).quantityRequired(BigDecimal.valueOf(20)).unit("g").build(),
+                ProductRecipe.builder().product(drink).ingredient(cup).quantityRequired(BigDecimal.ONE).unit("cái").build()
+        ));
+        when(productMapper.toProductResponse(any(Product.class))).thenAnswer(inv -> {
+            Product p = inv.getArgument(0);
+            return ProductResponse.builder()
+                    .id(p.getId())
+                    .name(p.getName())
+                    .productType(p.getProductType())
+                    .status(p.getStatus())
+                    .build();
+        });
+
+        ProductResponse resp = productService.updateProductRecipes("prod-drink", req);
+
+        assertEquals(ProductType.PREPARED, resp.getProductType());
+        assertEquals(ProductStatus.ACTIVE, resp.getStatus());
+        assertEquals(Boolean.FALSE, drink.getAutoReorderEnabled());
+        assertEquals(50, resp.getAvailableServings());
+        // Bean: 180000 * 20 / 1000 = 3600; Cup: 50000 * 1 / 50 = 1000 => Total = 4600
+        assertEquals(0, BigDecimal.valueOf(4600).compareTo(resp.getRecipeCost()));
+        verify(productRecipeRepository, times(1)).deleteByProduct_Id("prod-drink");
+        verify(productRecipeRepository, times(1)).saveAll(anyList());
     }
 }

@@ -228,7 +228,7 @@ public class ReportServiceImpl implements ReportService {
         }
 
         // top products today, week & month
-        List<Object[]> topProductData = orderRepository.findTopSellingProducts(today);
+        List<Object[]> topProductData = orderRepository.findTopSellingProductsBetween(startDay, endDay);
         List<TopProductDTO> topProducts = new ArrayList<>(reportMapper.toTopProductDTOList(topProductData));
 
         List<Object[]> topProductDataWeek = orderRepository.findTopSellingProductsBetween(startWeek, endDay);

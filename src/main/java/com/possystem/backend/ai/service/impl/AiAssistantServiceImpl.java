@@ -20,7 +20,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.math.BigDecimal;
@@ -28,6 +30,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @Slf4j
 @Service
@@ -40,6 +44,13 @@ public class AiAssistantServiceImpl implements AiAssistantService {
     final AiUsageLogRepository usageLogRepository;
     final AiModelProvider aiModelProvider;
     final ObjectMapper objectMapper;
+    final PlatformTransactionManager transactionManager;
+
+    private final ExecutorService aiStreamExecutor = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "ai-sse-worker");
+        t.setDaemon(true);
+        return t;
+    });
 
     @Value("${app.ai.daily-token-limit:50000}")
     long dailyTokenLimit = 50000;
@@ -129,8 +140,10 @@ public class AiAssistantServiceImpl implements AiAssistantService {
 
         CompletableFuture.runAsync(() -> {
             try {
-                // Execute standard chat and obtain response
-                AiChatResponse response = this.chat(userId, request);
+                // Execute inside explicit transaction (avoiding self-invocation @Transactional proxy bypass)
+                AiChatResponse response = transactionManager != null
+                        ? new TransactionTemplate(transactionManager).execute(status -> chat(userId, request))
+                        : chat(userId, request);
 
                 // Stream content in words/tokens as JSON payloads to preserve spaces and newlines across SSE
                 String fullReply = response.getReply() != null ? response.getReply() : "";
@@ -171,7 +184,7 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                 } catch (Exception ignored) {}
                 emitter.completeWithError(ex);
             }
-        });
+        }, aiStreamExecutor);
 
         return emitter;
     }
@@ -180,17 +193,25 @@ public class AiAssistantServiceImpl implements AiAssistantService {
     @Transactional(readOnly = true)
     public List<AiConversationDto> getConversations(String userId, Pageable pageable) {
         Pageable p = pageable != null ? pageable : PageRequest.of(0, 20);
-        List<AiConversation> list = conversationRepository.findByUserIdAndArchivedFalseOrderByCreatedAtDesc(userId);
-        List<AiConversationDto> dtoList = new ArrayList<>();
-
+        List<AiConversation> list = conversationRepository.findByUserIdAndArchivedFalseOrderByCreatedAtDesc(userId, p).getContent();
+        if (list.isEmpty()) {
+            return List.of();
+        }
+        List<String> convIds = list.stream().map(AiConversation::getId).toList();
+        Map<String, Integer> countMap = new HashMap<>();
+        for (Object[] row : messageRepository.countGroupedByConversationIds(convIds)) {
+            if (row != null && row.length >= 2 && row[0] != null) {
+                countMap.put(String.valueOf(row[0]), row[1] instanceof Number n ? n.intValue() : 0);
+            }
+        }
+        List<AiConversationDto> dtoList = new ArrayList<>(list.size());
         for (AiConversation c : list) {
-            long count = messageRepository.countByConversation_Id(c.getId());
             dtoList.add(AiConversationDto.builder()
                     .id(c.getId())
                     .title(c.getTitle())
                     .createdAt(c.getCreatedAt())
                     .updatedAt(c.getUpdatedAt())
-                    .messageCount((int) count)
+                    .messageCount(countMap.getOrDefault(c.getId(), 0))
                     .build());
         }
         return dtoList;

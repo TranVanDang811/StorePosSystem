@@ -26,6 +26,8 @@ public interface ImportOrderService {
             int size);
     ImportOrderResponse getById(String id);
     void deleteImportOrder(String orderId);
+    ImportOrderResponse approveAndSendImportOrder(String orderId, boolean sendEmail);
+    ByteArrayInputStream exportPurchaseOrderToExcel(String orderId);
     ByteArrayInputStream exportImportOrdersToExcel(String scope);
     ImportOrderResponse receiveImportOrderDetail(
             String orderId,

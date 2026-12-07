@@ -3,6 +3,7 @@ package com.possystem.backend.importorder.controller;
 import com.possystem.backend.common.enums.ImportStatus;
 import com.possystem.backend.common.response.ApiResponse;
 import com.possystem.backend.importorder.dto.*;
+import com.possystem.backend.importorder.service.AutoReorderService;
 import com.possystem.backend.importorder.service.ImportOrderService;
 import jakarta.validation.Valid;
 import lombok.AccessLevel;
@@ -22,6 +23,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.io.ByteArrayInputStream;
 import java.time.LocalDate;
+import java.util.List;
 
 @Slf4j
 @RestController
@@ -31,6 +33,40 @@ import java.time.LocalDate;
 @Tag(name = "Import Orders", description = "APIs for managing import orders (warehouse receipts)")
 public class ImportOrderController {
         ImportOrderService importOrderService;
+        AutoReorderService autoReorderService;
+
+        @Operation(summary = "Preview low-stock items eligible for auto-reorder", description = "Inspect active auto-reorder products whose effective stock is at or below minStock.")
+        @GetMapping("/auto-reorder/preview")
+        @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+        public ApiResponse<List<AutoReorderSuggestionResponse>> previewAutoReorder() {
+                return ApiResponse.<List<AutoReorderSuggestionResponse>>builder()
+                                .result(autoReorderService.previewAutoReorderSuggestions())
+                                .build();
+        }
+
+        @Operation(summary = "Run auto-reorder now", description = "Scan all auto-reorder products and generate/update per-supplier DRAFT import orders.")
+        @PostMapping("/auto-reorder/run")
+        @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+        public ApiResponse<AutoReorderRunResponse> runAutoReorder() {
+                return ApiResponse.<AutoReorderRunResponse>builder()
+                                .result(autoReorderService.executeAutoReorderForAll(true))
+                                .message("Auto-reorder check completed")
+                                .build();
+        }
+
+        @Operation(summary = "Approve DRAFT import order and optionally email PO Excel to supplier")
+        @PutMapping("/{id}/approve-send")
+        @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+        public ApiResponse<ImportOrderResponse> approveAndSend(
+                        @PathVariable String id,
+                        @RequestParam(defaultValue = "false") boolean sendEmail) {
+                return ApiResponse.<ImportOrderResponse>builder()
+                                .result(importOrderService.approveAndSendImportOrder(id, sendEmail))
+                                .message(sendEmail
+                                                ? "Đã duyệt phiếu và gửi email đặt hàng tới nhà cung cấp"
+                                                : "Đã duyệt đơn đặt hàng và chuyển sang trạng thái Đang nhận hàng")
+                                .build();
+        }
 
         // Create new receipt
         @Operation(summary = "Create new import order", description = "Create a new import order with detailed product items.")
@@ -179,6 +215,23 @@ public class ImportOrderController {
 
                 HttpHeaders headers = new HttpHeaders();
                 headers.add("Content-Disposition", "attachment; filename=import-orders.xlsx");
+
+                return ResponseEntity.ok()
+                                .headers(headers)
+                                .contentType(MediaType.parseMediaType(
+                                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                                .body(new InputStreamResource(in));
+        }
+
+        @Operation(summary = "Export single purchase order to Excel", description = "Export one import order with itemized product details into an Excel (.xlsx) Purchase Order file.")
+        @GetMapping("/{id}/export-po")
+        @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+        public ResponseEntity<InputStreamResource> exportSinglePurchaseOrder(@PathVariable String id) {
+                ByteArrayInputStream in = importOrderService.exportPurchaseOrderToExcel(id);
+                String shortId = id != null && id.length() > 8 ? id.substring(0, 8).toUpperCase() : String.valueOf(id);
+
+                HttpHeaders headers = new HttpHeaders();
+                headers.add("Content-Disposition", "attachment; filename=purchase-order-" + shortId + ".xlsx");
 
                 return ResponseEntity.ok()
                                 .headers(headers)

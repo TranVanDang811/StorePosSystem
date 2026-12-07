@@ -64,10 +64,28 @@ public interface ProductRepository extends JpaRepository<Product, String> {
 
   @Query("""
           SELECT COUNT(p) FROM Product p
-          WHERE p.stock > 0 AND p.stock <= :threshold
+          WHERE p.stock > 0 AND p.stock <= COALESCE(p.minStock, :threshold)
             AND p.status = com.possystem.backend.common.enums.ProductStatus.ACTIVE
       """)
   long countLowStock(@Param("threshold") int threshold);
+
+  @Query("""
+          SELECT p FROM Product p
+          WHERE p.status != com.possystem.backend.common.enums.ProductStatus.DISCONTINUED
+            AND (p.stock <= :threshold OR p.status = com.possystem.backend.common.enums.ProductStatus.OUT_OF_STOCK)
+          ORDER BY p.stock ASC
+      """)
+  List<Product> findLowOrOutOfStockProducts(@Param("threshold") int threshold, Pageable pageable);
+
+  @EntityGraph(attributePaths = {"supplier", "category"})
+  @Query("""
+          SELECT p FROM Product p
+          WHERE (p.autoReorderEnabled IS NULL OR p.autoReorderEnabled = true)
+            AND (p.productType IS NULL OR p.productType <> com.possystem.backend.common.enums.ProductType.PREPARED)
+            AND p.status <> com.possystem.backend.common.enums.ProductStatus.DISCONTINUED
+            AND p.supplier IS NOT NULL
+      """)
+  List<Product> findAutoReorderEligibleProducts();
 
   @EntityGraph(attributePaths = {"category", "supplier"})
   @Query("""

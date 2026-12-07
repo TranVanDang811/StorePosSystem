@@ -92,6 +92,7 @@ public class PosTerminalSessionServiceImpl implements PosTerminalSessionService 
     }
 
     @Override
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE')")
     @Transactional
     public PosTerminalStatusResponse acquireForCurrentUser(String terminalId) {
         User currentUser = userService.getCurrentUser();
@@ -104,6 +105,7 @@ public class PosTerminalSessionServiceImpl implements PosTerminalSessionService 
     }
 
     @Override
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE')")
     @Transactional
     public void heartbeat(String terminalId) {
         User currentUser = userService.getCurrentUser();
@@ -145,6 +147,7 @@ public class PosTerminalSessionServiceImpl implements PosTerminalSessionService 
     }
 
     @Override
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE')")
     @Transactional
     public void releaseForCurrentUser(String terminalId) {
         User currentUser = userService.getCurrentUser();

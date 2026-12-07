@@ -43,6 +43,7 @@ import java.util.*;
 @Service
 @RequiredArgsConstructor
 @FieldDefaults(level = AccessLevel.PRIVATE, makeFinal = true)
+@PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE')")
 public class ShiftServiceImpl implements ShiftService {
     final ShiftMapper shiftMapper;
     final ShiftRepository shiftRepository;
@@ -101,13 +102,19 @@ public class ShiftServiceImpl implements ShiftService {
         // 1. Lấy user hiện tại
         User currentUser = userService.getCurrentUser();
 
-        // 2. Lấy ca đang mở theo quầy
-        String terminalId = (request.getTerminalId() != null && !request.getTerminalId().isBlank())
+        // 2. Lấy ca đang mở theo quầy (nếu client không gửi terminalId thì ưu tiên POS_1 rồi fallback ca đang mở duy nhất)
+        boolean explicitTerminal = request != null && request.getTerminalId() != null && !request.getTerminalId().isBlank();
+        String terminalId = explicitTerminal
                 ? request.getTerminalId().trim().toUpperCase(Locale.ROOT)
                 : "POS_1";
 
-        Shift shift = shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(ShiftStatus.OPEN, terminalId)
-                .orElseThrow(() -> new AppException(ErrorCode.NO_OPENED_SHIFT));
+        Shift shift = explicitTerminal
+                ? shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(ShiftStatus.OPEN, terminalId)
+                        .orElseThrow(() -> new AppException(ErrorCode.NO_OPENED_SHIFT))
+                : shiftRepository.findFirstByStatusAndTerminalIdOrderByStartTimeDesc(ShiftStatus.OPEN, terminalId)
+                        .or(() -> shiftRepository.findFirstByStatusOrderByStartTimeDesc(ShiftStatus.OPEN))
+                        .orElseThrow(() -> new AppException(ErrorCode.NO_OPENED_SHIFT));
+        terminalId = shift.getTerminalId() != null ? shift.getTerminalId() : terminalId;
 
         // Người đang giữ phiên hợp lệ trên quầy, chủ ca hoặc ADMIN/MANAGE đều có thể đóng ca (khi không bị người khác chiếm phiên)
         if (!isPrivilegedUser(currentUser)) {

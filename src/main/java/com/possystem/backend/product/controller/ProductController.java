@@ -5,7 +5,10 @@ import com.possystem.backend.common.enums.ProductStatus;
 import com.possystem.backend.common.exception.AppException;
 import com.possystem.backend.common.exception.ErrorCode;
 import com.possystem.backend.common.response.ApiResponse;
+import com.possystem.backend.product.dto.AutoReorderSettingsRequest;
 import com.possystem.backend.product.dto.ProductFilterRequest;
+import com.possystem.backend.product.dto.ProductRecipeItemResponse;
+import com.possystem.backend.product.dto.ProductRecipeUpdateRequest;
 import com.possystem.backend.product.dto.ProductRequest;
 import com.possystem.backend.product.dto.ProductResponse;
 import com.possystem.backend.product.service.ProductService;
@@ -26,6 +29,7 @@ import java.util.Map;
 
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
+import jakarta.validation.Valid;
 import jakarta.validation.Validator;
 import java.util.Set;
 
@@ -75,6 +79,34 @@ public class ProductController {
         ProductRequest productRequest = parseAndValidateProduct(productJson);
         return ApiResponse.<ProductResponse>builder()
                 .result(productService.update(productId, productRequest, images))
+                .build();
+    }
+
+    @PatchMapping("/{productId}/auto-reorder")
+    @Operation(summary = "Update auto-reorder thresholds", description = "Allow ADMIN or MANAGE to update auto-reorder settings (enabled, minStock, targetStock, packSize).")
+    public ApiResponse<ProductResponse> updateAutoReorderSettings(
+            @PathVariable String productId,
+            @RequestBody @Valid AutoReorderSettingsRequest request) {
+        return ApiResponse.<ProductResponse>builder()
+                .result(productService.updateAutoReorderSettings(productId, request))
+                .build();
+    }
+
+    @GetMapping("/{productId}/recipes")
+    @Operation(summary = "Get product BOM recipes", description = "Retrieve ingredient recipe list for a prepared product.")
+    public ApiResponse<List<ProductRecipeItemResponse>> getProductRecipes(@PathVariable String productId) {
+        return ApiResponse.<List<ProductRecipeItemResponse>>builder()
+                .result(productService.getProductRecipes(productId))
+                .build();
+    }
+
+    @PutMapping("/{productId}/recipes")
+    @Operation(summary = "Update product BOM recipes", description = "Allow ADMIN to configure ingredients and quantities for a prepared product.")
+    public ApiResponse<ProductResponse> updateProductRecipes(
+            @PathVariable String productId,
+            @RequestBody @Valid ProductRecipeUpdateRequest request) {
+        return ApiResponse.<ProductResponse>builder()
+                .result(productService.updateProductRecipes(productId, request))
                 .build();
     }
 

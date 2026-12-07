@@ -5,12 +5,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.possystem.backend.common.enums.OrderStatus;
 import com.possystem.backend.common.enums.PaymentMethod;
 import com.possystem.backend.common.enums.PaymentStatus;
+import com.possystem.backend.common.enums.ProductType;
+import com.possystem.backend.common.exception.AppException;
+import com.possystem.backend.common.exception.ErrorCode;
 import com.possystem.backend.common.observability.PosBusinessMetrics;
 import com.possystem.backend.common.observability.PosTracingHelper;
 import com.possystem.backend.common.observability.TraceSanitizer;
 import com.possystem.backend.common.outbox.event.PosEventType;
 import io.micrometer.tracing.Span;
 import com.possystem.backend.common.outbox.service.OutboxPublisher;
+import com.possystem.backend.discount.service.DiscountService;
 import com.possystem.backend.order.entity.OrderDetail;
 import com.possystem.backend.order.entity.Orders;
 import com.possystem.backend.order.repository.OrderRepository;
@@ -22,9 +26,12 @@ import com.possystem.backend.payment.repository.PaymentRepository;
 import com.possystem.backend.payment.repository.WebhookEventRepository;
 import com.possystem.backend.payment.service.PaymentWebhookService;
 import com.possystem.backend.product.entity.Product;
+import com.possystem.backend.product.entity.ProductRecipe;
 import com.possystem.backend.product.entity.StockMovement;
+import com.possystem.backend.product.repository.ProductRecipeRepository;
 import com.possystem.backend.product.repository.ProductRepository;
 import com.possystem.backend.product.repository.StockMovementRepository;
+import org.springframework.beans.factory.ObjectProvider;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
@@ -53,6 +60,8 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
     ObjectMapper objectMapper;
     PosBusinessMetrics businessMetrics;
     PosTracingHelper posTracingHelper;
+    ObjectProvider<ProductRecipeRepository> productRecipeRepositoryProvider;
+    ObjectProvider<DiscountService> discountServiceProvider;
 
     @Override
     @Transactional
@@ -152,7 +161,8 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
                 if (businessMetrics != null) {
                     businessMetrics.recordPaymentFailed(
                             resolvePaymentMethod(provider, payload.getPaymentMethod()), "ORDER_NOT_FOUND", "WEBHOOK");
-                    businessMetrics.recordExternalCall("webhook", safeProvider, "FAILED", System.nanoTime() - startNanos);
+                    businessMetrics.recordExternalCall("webhook", safeProvider, "FAILED",
+                            System.nanoTime() - startNanos);
                 }
 
                 return WebhookResult.builder()
@@ -180,14 +190,94 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
                         .build();
             }
 
-            // 5. Xác định phương thức thanh toán
+            // 5. Xác định phương thức thanh toán & xác thực số tiền thanh toán
             PaymentMethod method = resolvePaymentMethod(provider, payload.getPaymentMethod());
 
-            BigDecimal paymentAmount = (payload.getAmount() != null && payload.getAmount().compareTo(BigDecimal.ZERO) > 0)
-                    ? payload.getAmount()
-                    : order.getFinalAmount();
+            BigDecimal expectedAmount = order.getFinalAmount() != null ? order.getFinalAmount() : BigDecimal.ZERO;
+            if (payload.getAmount() != null && payload.getAmount().compareTo(expectedAmount) < 0) {
+                throw new AppException(ErrorCode.INVALID_PAYMENT_AMOUNT,
+                        "Số tiền webhook (" + payload.getAmount() + ") nhỏ hơn giá trị cần thanh toán ("
+                                + expectedAmount + ")");
+            }
+            BigDecimal paymentAmount = (payload.getAmount() != null
+                    && payload.getAmount().compareTo(BigDecimal.ZERO) > 0)
+                            ? payload.getAmount()
+                            : expectedAmount;
 
-            // 6. Tạo thực thể thanh toán (Payment)
+            // 6. Khóa bi quan sản phẩm / nguyên liệu BOM và kiểm tra đủ tồn kho trước khi
+            // tạo Payment
+            ProductRecipeRepository productRecipeRepository = productRecipeRepositoryProvider != null
+                    ? productRecipeRepositoryProvider.getIfAvailable()
+                    : null;
+
+            Set<String> sortedProductIds = new java.util.TreeSet<>();
+            if (order.getOrderDetails() != null) {
+                for (OrderDetail detail : order.getOrderDetails()) {
+                    if (detail.getProduct() != null && detail.getProduct().getId() != null) {
+                        sortedProductIds.add(detail.getProduct().getId());
+                    }
+                }
+            }
+            Map<String, Product> lockedProductMap = sortedProductIds.isEmpty()
+                    ? Map.of()
+                    : productRepository.findAllByIdWithLock(new ArrayList<>(sortedProductIds)).stream()
+                            .collect(java.util.stream.Collectors.toMap(Product::getId, p -> p));
+
+            Map<String, List<ProductRecipe>> recipesByProductId = new HashMap<>();
+            if (productRecipeRepository != null && !sortedProductIds.isEmpty()) {
+                List<ProductRecipe> foundRecipes = productRecipeRepository.findByProduct_IdIn(sortedProductIds);
+                if (foundRecipes != null) {
+                    for (ProductRecipe r : foundRecipes) {
+                        if (r.getProduct() != null && r.getProduct().getId() != null) {
+                            recipesByProductId
+                                    .computeIfAbsent(r.getProduct().getId(), k -> new ArrayList<>())
+                                    .add(r);
+                        }
+                    }
+                }
+            }
+
+            Map<String, BigDecimal> ingredientRequiredQtyMap = new java.util.TreeMap<>();
+            if (order.getOrderDetails() != null) {
+                for (OrderDetail detail : order.getOrderDetails()) {
+                    Product product = detail.getProduct() != null
+                            ? lockedProductMap.getOrDefault(detail.getProduct().getId(), detail.getProduct())
+                            : null;
+                    if (product == null) {
+                        throw new AppException(ErrorCode.PRODUCT_NOT_FOUND);
+                    }
+                    List<ProductRecipe> recipes = recipesByProductId.getOrDefault(product.getId(), List.of());
+                    if (product.getProductType() == ProductType.PREPARED && !recipes.isEmpty()) {
+                        for (ProductRecipe r : recipes) {
+                            if (r.getIngredient() == null || r.getIngredient().getId() == null)
+                                continue;
+                            ingredientRequiredQtyMap.merge(
+                                    r.getIngredient().getId(),
+                                    r.getQuantityRequired().multiply(BigDecimal.valueOf(detail.getQuantity())),
+                                    BigDecimal::add);
+                        }
+                    } else if (product.getStock() < detail.getQuantity()) {
+                        throw new AppException(ErrorCode.PRODUCT_OUT_OF_STOCK,
+                                "Sản phẩm " + product.getName() + " không đủ tồn kho để hoàn tất webhook.");
+                    }
+                }
+            }
+
+            Map<String, Product> lockedIngredientMap = new HashMap<>();
+            if (!ingredientRequiredQtyMap.isEmpty()) {
+                productRepository.findAllByIdWithLock(new ArrayList<>(ingredientRequiredQtyMap.keySet()))
+                        .forEach(ing -> lockedIngredientMap.put(ing.getId(), ing));
+                for (Map.Entry<String, BigDecimal> entry : ingredientRequiredQtyMap.entrySet()) {
+                    Product ing = lockedIngredientMap.get(entry.getKey());
+                    if (ing == null || ing.getAvailableRecipeQuantity().compareTo(entry.getValue()) < 0) {
+                        throw new AppException(ErrorCode.PRODUCT_OUT_OF_STOCK,
+                                "Nguyên liệu '" + (ing != null ? ing.getName() : entry.getKey())
+                                        + "' không đủ để pha chế.");
+                    }
+                }
+            }
+
+            // 7. Tạo thực thể thanh toán (Payment)
             Payment payment = Payment.builder()
                     .order(order)
                     .amount(paymentAmount)
@@ -195,6 +285,7 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
                     .status(PaymentStatus.SUCCESS)
                     .paymentDate(LocalDateTime.now())
                     .transactionId(payload.getTransactionId())
+                    .terminalId(order.getTerminalId() != null ? order.getTerminalId() : "POS_1")
                     .note(payload.getNote() != null ? payload.getNote() : "Thanh toán tự động qua Webhook: " + provider)
                     .cashReceived(paymentAmount)
                     .changeAmount(BigDecimal.ZERO)
@@ -205,44 +296,85 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
 
             payment = paymentRepository.save(payment);
 
-            // 7. Cập nhật trạng thái đơn hàng & trừ tồn kho + lưu audit kho + phát Outbox events
+            // 8. Cập nhật trạng thái đơn hàng & trừ tồn kho (hỗ trợ cả BOM) + lưu audit kho
+            // + finalize voucher
             order.setStatus(OrderStatus.PAID);
             List<Map<String, Object>> stockEvents = new ArrayList<>();
             if (order.getOrderDetails() != null) {
                 for (OrderDetail detail : order.getOrderDetails()) {
-                    Product product = detail.getProduct();
-                    if (product != null) {
-                        int beforeStock = product.getStock();
-                        int remainingStock = Math.max(0, beforeStock - detail.getQuantity());
-                        product.setStock(remainingStock);
-                        productRepository.save(product);
-
-                        if (stockMovementRepository != null) {
-                            stockMovementRepository.save(StockMovement.builder()
-                                    .product(product)
-                                    .movementType("SALE")
-                                    .referenceId(order.getId())
-                                    .quantityBefore(beforeStock)
-                                    .quantityChange(-detail.getQuantity())
-                                    .quantityAfter(remainingStock)
-                                    .note("Webhook thanh toán " + provider + " - Đơn " + order.getOrderCode())
-                                    .build());
-                        }
-
-                        Map<String, Object> invPayload = new LinkedHashMap<>();
-                        invPayload.put("productId", product.getId());
-                        invPayload.put("productCode", product.getProductCode());
-                        invPayload.put("productName", product.getName());
-                        invPayload.put("movementType", "SALE");
-                        invPayload.put("beforeStock", beforeStock);
-                        invPayload.put("quantityChange", -detail.getQuantity());
-                        invPayload.put("afterStock", remainingStock);
-                        invPayload.put("referenceId", order.getId());
-                        stockEvents.add(invPayload);
+                    Product product = lockedProductMap.getOrDefault(detail.getProduct().getId(), detail.getProduct());
+                    if (product == null)
+                        continue;
+                    List<ProductRecipe> recipes = recipesByProductId.getOrDefault(product.getId(), List.of());
+                    if (product.getProductType() == ProductType.PREPARED && !recipes.isEmpty()) {
+                        continue;
                     }
+                    int beforeStock = product.getStock();
+                    product.deductStock(detail.getQuantity());
+                    productRepository.save(product);
+
+                    if (stockMovementRepository != null) {
+                        stockMovementRepository.save(StockMovement.builder()
+                                .product(product)
+                                .movementType("SALE")
+                                .referenceId(order.getId())
+                                .quantityBefore(beforeStock)
+                                .quantityChange(-detail.getQuantity())
+                                .quantityAfter(product.getStock())
+                                .note("Webhook thanh toán " + provider + " - Đơn " + order.getOrderCode())
+                                .build());
+                    }
+
+                    Map<String, Object> invPayload = new LinkedHashMap<>();
+                    invPayload.put("productId", product.getId());
+                    invPayload.put("productCode", product.getProductCode());
+                    invPayload.put("productName", product.getName());
+                    invPayload.put("movementType", "SALE");
+                    invPayload.put("beforeStock", beforeStock);
+                    invPayload.put("quantityChange", -detail.getQuantity());
+                    invPayload.put("afterStock", product.getStock());
+                    invPayload.put("referenceId", order.getId());
+                    stockEvents.add(invPayload);
+                }
+            }
+            for (Map.Entry<String, BigDecimal> entry : ingredientRequiredQtyMap.entrySet()) {
+                Product ing = lockedIngredientMap.get(entry.getKey());
+                if (ing == null)
+                    continue;
+                int beforeStock = ing.getStock();
+                int wholeUnitsDeducted = ing.deductIngredientRecipeQuantity(entry.getValue());
+                productRepository.save(ing);
+                if (wholeUnitsDeducted > 0) {
+                    if (stockMovementRepository != null) {
+                        stockMovementRepository.save(StockMovement.builder()
+                                .product(ing)
+                                .movementType("RECIPE_SALE")
+                                .referenceId(order.getId())
+                                .quantityBefore(beforeStock)
+                                .quantityChange(-wholeUnitsDeducted)
+                                .quantityAfter(ing.getStock())
+                                .note("Webhook tiêu hao nguyên liệu " + provider + " - Đơn " + order.getOrderCode())
+                                .build());
+                    }
+                    Map<String, Object> invPayload = new LinkedHashMap<>();
+                    invPayload.put("productId", ing.getId());
+                    invPayload.put("productCode", ing.getProductCode());
+                    invPayload.put("productName", ing.getName());
+                    invPayload.put("movementType", "RECIPE_SALE");
+                    invPayload.put("beforeStock", beforeStock);
+                    invPayload.put("quantityChange", -wholeUnitsDeducted);
+                    invPayload.put("afterStock", ing.getStock());
+                    invPayload.put("referenceId", order.getId());
+                    stockEvents.add(invPayload);
                 }
             }
             orderRepository.save(order);
+
+            DiscountService discountService = discountServiceProvider != null ? discountServiceProvider.getIfAvailable()
+                    : null;
+            if (discountService != null && order.getDiscountCode() != null && !order.getDiscountCode().isBlank()) {
+                discountService.finalizeDiscountUsage(order, null);
+            }
 
             // 8. Đánh dấu webhook event hoàn thành (PROCESSED)
             event.setStatus(WebhookEvent.WebhookStatus.PROCESSED);
@@ -401,22 +533,26 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
     public List<WebhookEvent> getRecentWebhookEvents(int limit) {
         int safeLimit = Math.min(Math.max(limit, 1), 100);
         return webhookEventRepository.findAll(
-                PageRequest.of(0, safeLimit, Sort.by(Sort.Direction.DESC, "createdAt"))
-        ).getContent();
+                PageRequest.of(0, safeLimit, Sort.by(Sort.Direction.DESC, "createdAt"))).getContent();
     }
 
     private PaymentMethod resolvePaymentMethod(String provider, String requestedMethod) {
         if (requestedMethod != null && !requestedMethod.isBlank()) {
             try {
                 return PaymentMethod.valueOf(requestedMethod.toUpperCase());
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) {
+            }
         }
         if (provider != null) {
             String p = provider.toUpperCase();
-            if (p.contains("VNPAY")) return PaymentMethod.VNPAY;
-            if (p.contains("MOMO")) return PaymentMethod.MOMO;
-            if (p.contains("ZALOPAY")) return PaymentMethod.ZALOPAY;
-            if (p.contains("VIETQR") || p.contains("PAYOS") || p.contains("BANK")) return PaymentMethod.BANK_TRANSFER;
+            if (p.contains("VNPAY"))
+                return PaymentMethod.VNPAY;
+            if (p.contains("MOMO"))
+                return PaymentMethod.MOMO;
+            if (p.contains("ZALOPAY"))
+                return PaymentMethod.ZALOPAY;
+            if (p.contains("VIETQR") || p.contains("PAYOS") || p.contains("BANK"))
+                return PaymentMethod.BANK_TRANSFER;
         }
         return PaymentMethod.BANK_TRANSFER;
     }

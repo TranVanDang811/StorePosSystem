@@ -32,6 +32,9 @@ public class AuditEventConsumer implements PosEventConsumer {
             PosEventType.INVENTORY_UPDATED,
             PosEventType.VOUCHER_REDEEMED,
             PosEventType.LOYALTY_POINTS_EARNED,
+            PosEventType.SELF_LOYALTY_PURCHASE,
+            PosEventType.LOYALTY_POINTS_ADJUSTED,
+            PosEventType.LOYALTY_FRAUD_SUSPECTED,
             PosEventType.SHIFT_CLOSED,
             PosEventType.LEGACY_ORDER_CREATED,
             PosEventType.LEGACY_PAYMENT_SUCCESS
@@ -115,6 +118,23 @@ public class AuditEventConsumer implements PosEventConsumer {
                     "Áp mã giảm giá " + firstNonBlank(asString(payload.get("discountCode")), envelope.getAggregateId());
             case PosEventType.LOYALTY_POINTS_EARNED ->
                     "Cộng " + firstNonBlank(asString(payload.get("pointsEarned")), "0") + " điểm thành viên";
+            case PosEventType.SELF_LOYALTY_PURCHASE ->
+                    "Nhân viên " + firstNonBlank(asString(payload.get("actor")), asString(payload.get("cashier")), "N/A")
+                            + " tự tích/đổi điểm cho đơn "
+                            + firstNonBlank(asString(payload.get("orderCode")), envelope.getAggregateId())
+                            + " (+" + firstNonBlank(asString(payload.get("pointsEarned")), "0")
+                            + " / -" + firstNonBlank(asString(payload.get("usedPoints")), "0") + " điểm)";
+            case PosEventType.LOYALTY_POINTS_ADJUSTED ->
+                    "Điều chỉnh điểm khách hàng "
+                            + firstNonBlank(asString(payload.get("customerName")), asString(payload.get("userPhone")), envelope.getAggregateId())
+                            + " (" + firstNonBlank(asString(payload.get("pointsChange")), "0")
+                            + " điểm, lý do: " + firstNonBlank(asString(payload.get("reason")), "N/A") + ")";
+            case PosEventType.LOYALTY_FRAUD_SUSPECTED ->
+                    "Cảnh báo gian lận tích điểm [" + firstNonBlank(asString(payload.get("ruleCode")), "LIMIT") + "] SĐT "
+                            + firstNonBlank(asString(payload.get("userPhone")), "N/A")
+                            + " tại đơn " + firstNonBlank(asString(payload.get("orderCode")), envelope.getAggregateId())
+                            + " (lần " + firstNonBlank(asString(payload.get("attemptCount")), "?")
+                            + "/" + firstNonBlank(asString(payload.get("limit")), "?") + ")";
             case PosEventType.SHIFT_CLOSED ->
                     "Kết ca " + firstNonBlank(asString(payload.get("shiftCode")), envelope.getAggregateId());
             default -> "Sự kiện " + eventType + " cho " + envelope.getAggregateId();

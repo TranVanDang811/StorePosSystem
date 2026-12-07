@@ -114,6 +114,10 @@ cloudinary:
 app:
   catalog:
     init-enabled: ${APP_CATALOG_INIT_ENABLED:true}
+  auto-reorder:
+    enabled: ${AUTO_REORDER_ENABLED:true}
+    cron: ${AUTO_REORDER_CRON:0 0 8,21 * * *}
+    poll-interval-ms: ${AUTO_REORDER_POLL_MS:3600000}
   ai:
     enabled: ${AI_ENABLED:true}
     provider: ${AI_PROVIDER:openai}
@@ -126,6 +130,12 @@ app:
     password: ${ADMIN_PASSWORD:}
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}
+  webhook:
+    verify-signature: ${WEBHOOK_VERIFY_SIGNATURE:true}
+    secret: ${WEBHOOK_SECRET:dev-pos-webhook-hmac-secret-change-in-prod}
+    vnpay-secret: ${WEBHOOK_VNPAY_SECRET:}
+    momo-secret: ${WEBHOOK_MOMO_SECRET:}
+    vietqr-secret: ${WEBHOOK_VIETQR_SECRET:}
   cache:
     enabled: ${CACHE_ENABLED:true}
     circuit-breaker-cooldown-ms: ${CACHE_CB_COOLDOWN_MS:10000}
@@ -183,6 +193,9 @@ jwt:
   refreshable-duration: ${JWT_REFRESH_DURATION:604800}
 
 management:
+  health:
+    mail:
+      enabled: ${MAIL_HEALTH_CHECK_ENABLED:false}
   endpoints:
     web:
       exposure:

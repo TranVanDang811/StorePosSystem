@@ -8,8 +8,12 @@ import com.possystem.backend.role.entity.Role;
 import com.possystem.backend.role.repository.RoleRepository;
 import com.possystem.backend.user.dto.UserCreationRequest;
 import com.possystem.backend.user.dto.UserResponse;
+import com.possystem.backend.user.entity.CustomerProfile;
+import com.possystem.backend.user.entity.EmployeeProfile;
 import com.possystem.backend.user.entity.User;
 import com.possystem.backend.user.repository.UserRepository;
+import com.possystem.backend.common.enums.UserStatus;
+import java.time.LocalDateTime;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -170,5 +174,60 @@ class UserServiceTest {
         assertNotNull(response);
         assertEquals("employee01", response.getUsername());
         verify(userRepository, times(1)).findByUsername("adminUser");
+    }
+
+    @Test
+    @DisplayName("Unit Test: Chặn tạo tài khoản mới khi SĐT đã tồn tại trong hệ thống")
+    void createUser_DuplicatePhone_ThrowsException() {
+        mockSecurityContext("ADMIN");
+        creationRequest.setPhone("0366415525");
+
+        User mapped = User.builder().phone("0366415525").build();
+        when(userMapper.toUser(creationRequest)).thenReturn(mapped);
+        when(roleRepository.findByName("EMPLOYEE")).thenReturn(Optional.of(employeeRole));
+        when(userRepository.existsByPhone("0366415525")).thenReturn(true);
+
+        AppException ex = assertThrows(AppException.class, () -> userService.createUser(creationRequest));
+        assertEquals(ErrorCode.PHONE_ALREADY_EXISTS, ex.getErrorCode());
+        verify(userRepository, never()).save(any(User.class));
+    }
+
+    @Test
+    @DisplayName("Unit Test: Tra cứu SĐT an toàn khi tồn tại nhiều bản ghi trùng, ưu tiên hồ sơ hoạt động")
+    void getCustomerByPhone_MultipleRows_SelectsBestUser() {
+        User inactiveDuplicate = User.builder()
+                .fullName("Old Duplicate")
+                .phone("0366415525")
+                .status(UserStatus.INACTIVE)
+                .build();
+        inactiveDuplicate.setId("u-old");
+        inactiveDuplicate.setCreatedAt(LocalDateTime.now().minusDays(5));
+
+        User activeEmployee = User.builder()
+                .username("100001")
+                .fullName("Tran Van Dang")
+                .phone("0366415525")
+                .status(UserStatus.ACTIVE)
+                .employeeProfile(EmployeeProfile.builder().id("ep-1").build())
+                .customerProfile(CustomerProfile.builder().id("cp-1").loyaltyPoints(120).membershipLevel("SILVER").build())
+                .build();
+        activeEmployee.setId("u-emp");
+        activeEmployee.setCreatedAt(LocalDateTime.now());
+
+        UserResponse activeResponse = UserResponse.builder()
+                .id("u-emp")
+                .username("100001")
+                .fullName("Tran Van Dang")
+                .phone("0366415525")
+                .build();
+
+        when(userRepository.findAllByPhone("0366415525")).thenReturn(List.of(inactiveDuplicate, activeEmployee));
+        when(userMapper.toUserResponse(activeEmployee)).thenReturn(activeResponse);
+
+        UserResponse res = userService.getCustomerByPhone(" 0366415525 ");
+
+        assertNotNull(res);
+        assertEquals("u-emp", res.getId());
+        assertEquals("100001", res.getUsername());
     }
 }

@@ -16,4 +16,5 @@ public class OrderDetailResponse {
     BigDecimal price;
     Integer quantity;
     BigDecimal totalPrice;
+    String note;
 }

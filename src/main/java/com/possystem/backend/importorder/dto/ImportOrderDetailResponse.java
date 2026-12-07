@@ -18,6 +18,10 @@ public class ImportOrderDetailResponse {
     String productName;
     String unit;
 
+    int currentStock;
+    int minStock;
+    int targetStock;
+
     int quantity;
     int receivedQuantity;
     int confirmedQuantity;

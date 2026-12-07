@@ -32,11 +32,12 @@ import java.util.*;
 public class AuditLogServiceImpl implements AuditLogService {
 
     private static final List<String> CRITICAL_EVENTS = List.of(
-            "OrderCancelled", "PaymentFailed", "AuthLoginFailed", "UserDeleted", "UserLocked"
+            "OrderCancelled", "PaymentFailed", "AuthLoginFailed", "UserDeleted", "UserLocked", "LoyaltyFraudSuspected"
     );
 
     private static final List<String> WARNING_EVENTS = List.of(
-            "ReceiptReprinted", "PriceChanged", "ShiftClosed", "VoucherRedeemed", "UserRoleUpdated", "InventoryUpdated"
+            "ReceiptReprinted", "PriceChanged", "ShiftClosed", "VoucherRedeemed",
+            "UserRoleUpdated", "InventoryUpdated", "SelfLoyaltyPurchase", "LoyaltyPointsAdjusted"
     );
 
     AuditEventRepository auditEventRepository;

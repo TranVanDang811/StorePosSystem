@@ -144,8 +144,13 @@ class RedisCacheAndRateLimiterIntegrationTest {
         testCategory = categoryRepository.findByName("REDIS_COFFEE")
                 .orElseGet(() -> categoryRepository.save(Category.builder()
                         .name("REDIS_COFFEE")
+                        .prefixCode("88")
                         .description("Specialty Coffee")
                         .build()));
+        if (testCategory.getPrefixCode() == null || !testCategory.getPrefixCode().matches("\\d{2}")) {
+            testCategory.setPrefixCode("88");
+            testCategory = categoryRepository.save(testCategory);
+        }
 
         testSupplier = supplierRepository.findByName("REDIS_SUPPLIER")
                 .orElseGet(() -> supplierRepository.save(Supplier.builder()
@@ -154,7 +159,7 @@ class RedisCacheAndRateLimiterIntegrationTest {
                         .email("supplier@dangcap.vn")
                         .build()));
 
-        String uniqueCode = "PROD-RD-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+        String uniqueCode = testCategory.getPrefixCode() + String.format("%04d", ThreadLocalRandom.current().nextInt(10000));
         testProduct = productRepository.save(Product.builder()
                 .productCode(uniqueCode)
                 .name("Bạc Xỉu Đẳng Cấp")

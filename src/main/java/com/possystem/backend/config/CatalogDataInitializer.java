@@ -4,7 +4,10 @@ import com.possystem.backend.category.entity.Category;
 import com.possystem.backend.category.repository.CategoryRepository;
 import com.possystem.backend.common.cache.CacheInvalidationService;
 import com.possystem.backend.common.enums.ProductStatus;
+import com.possystem.backend.common.enums.ProductType;
 import com.possystem.backend.product.entity.Product;
+import com.possystem.backend.product.entity.ProductRecipe;
+import com.possystem.backend.product.repository.ProductRecipeRepository;
 import com.possystem.backend.product.repository.ProductRepository;
 import com.possystem.backend.supplier.entity.Supplier;
 import com.possystem.backend.supplier.repository.SupplierRepository;
@@ -233,76 +236,187 @@ public class CatalogDataInitializer {
             CategoryRepository categoryRepository,
             SupplierRepository supplierRepository,
             ProductRepository productRepository,
+            ObjectProvider<ProductRecipeRepository> productRecipeRepositoryProvider,
             PlatformTransactionManager transactionManager,
             ObjectProvider<CacheInvalidationService> cacheInvalidationServiceProvider) {
 
         return args -> {
             TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
             txTemplate.executeWithoutResult(status -> {
-                if (productRepository.count() > 0) {
+                boolean seededProducts = false;
+                if (productRepository.count() == 0) {
+                    seededProducts = true;
+                    log.info("☕ Đang khởi tạo danh mục (11..15, 99), nhà cung cấp & {} sản phẩm Đẳng Cấp Coffee...", PRODUCT_SEEDS.size());
+
+                    Map<String, Category> categoryMap = new HashMap<>();
+                    for (CategorySeed cs : CATEGORY_SEEDS) {
+                        Category cat = categoryRepository.findByName(cs.name()).orElseGet(() ->
+                                categoryRepository.save(Category.builder()
+                                        .name(cs.name())
+                                        .prefixCode(cs.prefixCode())
+                                        .description(cs.description())
+                                        .build()));
+                        if (cat.getPrefixCode() == null || !cat.getPrefixCode().equals(cs.prefixCode())) {
+                            cat.setPrefixCode(cs.prefixCode());
+                            cat = categoryRepository.save(cat);
+                        }
+                        categoryMap.put(cs.name(), cat);
+                    }
+
+                    Map<String, Supplier> supplierMap = new HashMap<>();
+                    for (SupplierSeed ss : SUPPLIER_SEEDS) {
+                        Supplier sup = supplierRepository.findByName(ss.name()).orElseGet(() ->
+                                supplierRepository.save(Supplier.builder()
+                                        .name(ss.name())
+                                        .phone(ss.phone())
+                                        .email(ss.email())
+                                        .address(ss.address())
+                                        .build()));
+                        supplierMap.put(ss.name(), sup);
+                    }
+
+                    int createdCount = 0;
+                    for (ProductSeed ps : PRODUCT_SEEDS) {
+                        if (productRepository.existsByProductCodeIgnoreCase(ps.productCode())) {
+                            continue;
+                        }
+                        Product product = Product.builder()
+                                .productCode(ps.productCode())
+                                .name(ps.name())
+                                .price(new BigDecimal(ps.price()))
+                                .cost(new BigDecimal(ps.cost()))
+                                .unit(ps.unit())
+                                .stock(ps.stock())
+                                .imageUrl(ps.imageUrl())
+                                .status(ps.stock() > 0 ? ProductStatus.ACTIVE : ProductStatus.OUT_OF_STOCK)
+                                .category(categoryMap.get(ps.categoryName()))
+                                .supplier(supplierMap.get(ps.supplierName()))
+                                .build();
+                        productRepository.save(product);
+                        createdCount++;
+                    }
+                    log.info("✅ Hoàn tất khởi tạo danh mục & sản phẩm: {} sản phẩm mới được tạo.", createdCount);
+                } else {
                     log.info("Catalog already populated ({} products); skipping default catalog seed.", productRepository.count());
-                    return;
                 }
 
-                log.info("☕ Đang khởi tạo danh mục (11..15, 99), nhà cung cấp & {} sản phẩm Đẳng Cấp Coffee...", PRODUCT_SEEDS.size());
+                ProductRecipeRepository recipeRepo = productRecipeRepositoryProvider.getIfAvailable();
+                if (recipeRepo != null && recipeRepo.count() == 0) {
+                    initializeDefaultTypesAndRecipes(productRepository, recipeRepo);
+                    seededProducts = true;
+                }
 
-                Map<String, Category> categoryMap = new HashMap<>();
-                for (CategorySeed cs : CATEGORY_SEEDS) {
-                    Category cat = categoryRepository.findByName(cs.name()).orElseGet(() ->
-                            categoryRepository.save(Category.builder()
-                                    .name(cs.name())
-                                    .prefixCode(cs.prefixCode())
-                                    .description(cs.description())
-                                    .build()));
-                    if (cat.getPrefixCode() == null || !cat.getPrefixCode().equals(cs.prefixCode())) {
-                        cat.setPrefixCode(cs.prefixCode());
-                        cat = categoryRepository.save(cat);
+                if (seededProducts) {
+                    CacheInvalidationService cacheService = cacheInvalidationServiceProvider.getIfAvailable();
+                    if (cacheService != null) {
+                        cacheService.evictProductCaches();
+                        cacheService.evictCategoryCaches();
+                        log.info("🧹 Đã làm mới Redis Cache cho danh mục & sản phẩm.");
                     }
-                    categoryMap.put(cs.name(), cat);
-                }
-
-                Map<String, Supplier> supplierMap = new HashMap<>();
-                for (SupplierSeed ss : SUPPLIER_SEEDS) {
-                    Supplier sup = supplierRepository.findByName(ss.name()).orElseGet(() ->
-                            supplierRepository.save(Supplier.builder()
-                                    .name(ss.name())
-                                    .phone(ss.phone())
-                                    .email(ss.email())
-                                    .address(ss.address())
-                                    .build()));
-                    supplierMap.put(ss.name(), sup);
-                }
-
-                int createdCount = 0;
-                for (ProductSeed ps : PRODUCT_SEEDS) {
-                    if (productRepository.existsByProductCodeIgnoreCase(ps.productCode())) {
-                        continue;
-                    }
-                    Product product = Product.builder()
-                            .productCode(ps.productCode())
-                            .name(ps.name())
-                            .price(new BigDecimal(ps.price()))
-                            .cost(new BigDecimal(ps.cost()))
-                            .unit(ps.unit())
-                            .stock(ps.stock())
-                            .imageUrl(ps.imageUrl())
-                            .status(ps.stock() > 0 ? ProductStatus.ACTIVE : ProductStatus.OUT_OF_STOCK)
-                            .category(categoryMap.get(ps.categoryName()))
-                            .supplier(supplierMap.get(ps.supplierName()))
-                            .build();
-                    productRepository.save(product);
-                    createdCount++;
-                }
-
-                log.info("✅ Hoàn tất khởi tạo danh mục & sản phẩm: {} sản phẩm mới được tạo.", createdCount);
-
-                CacheInvalidationService cacheService = cacheInvalidationServiceProvider.getIfAvailable();
-                if (cacheService != null) {
-                    cacheService.evictProductCaches();
-                    cacheService.evictCategoryCaches();
-                    log.info("🧹 Đã làm mới Redis Cache cho danh mục & sản phẩm.");
                 }
             });
         };
+    }
+
+    private void initializeDefaultTypesAndRecipes(
+            ProductRepository productRepository,
+            ProductRecipeRepository recipeRepo) {
+        Map<String, Product> byCode = new HashMap<>();
+        for (Product p : productRepository.findAll()) {
+            if (p.getProductCode() != null) {
+                byCode.put(p.getProductCode().trim(), p);
+            }
+        }
+        if (byCode.isEmpty()) {
+            return;
+        }
+
+        record IngUnit(String recipeUnit, String factor) {}
+        Map<String, IngUnit> ingConversions = Map.ofEntries(
+                Map.entry("990001", new IngUnit("g", "1000")),
+                Map.entry("990002", new IngUnit("g", "1000")),
+                Map.entry("990003", new IngUnit("ml", "1000")),
+                Map.entry("990004", new IngUnit("ml", "380")),
+                Map.entry("990005", new IngUnit("g", "1000")),
+                Map.entry("990006", new IngUnit("g", "500")),
+                Map.entry("990007", new IngUnit("ml", "700")),
+                Map.entry("990008", new IngUnit("g", "820")),
+                Map.entry("990009", new IngUnit("ml", "454")),
+                Map.entry("990010", new IngUnit("g", "3000")),
+                Map.entry("990011", new IngUnit("cái", "50")),
+                Map.entry("990012", new IngUnit("cái", "100"))
+        );
+
+        for (Product p : byCode.values()) {
+            String code = p.getProductCode() != null ? p.getProductCode() : "";
+            String catName = p.getCategory() != null ? p.getCategory().getName() : "";
+            if ("INGREDIENT".equalsIgnoreCase(catName) || code.startsWith("99")) {
+                p.setProductType(ProductType.INGREDIENT);
+                IngUnit conv = ingConversions.get(code);
+                if (conv != null) {
+                    p.setRecipeUnit(conv.recipeUnit());
+                    p.setConversionFactor(new BigDecimal(conv.factor()));
+                }
+                if (p.getFractionalUsed() == null) {
+                    p.setFractionalUsed(BigDecimal.ZERO);
+                }
+                productRepository.save(p);
+            } else if (code.startsWith("15")) {
+                p.setProductType(ProductType.READY_TO_SELL);
+                productRepository.save(p);
+            } else if (code.startsWith("11") || code.startsWith("12") || code.startsWith("13") || code.startsWith("14")) {
+                p.setProductType(ProductType.PREPARED);
+                p.setAutoReorderEnabled(false);
+                productRepository.save(p);
+            }
+        }
+
+        Map<String, List<Object[]>> recipeMap = new java.util.LinkedHashMap<>();
+        recipeMap.put("110001", List.of(new Object[]{"990001", 20}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        recipeMap.put("110002", List.of(new Object[]{"990001", 20}, new Object[]{"990004", 35}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        recipeMap.put("110003", List.of(new Object[]{"990001", 15}, new Object[]{"990004", 40}, new Object[]{"990003", 90}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        recipeMap.put("110004", List.of(new Object[]{"990001", 20}, new Object[]{"990004", 30}, new Object[]{"990009", 35}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        recipeMap.put("110005", List.of(new Object[]{"990001", 20}, new Object[]{"990004", 35}, new Object[]{"990009", 30}, new Object[]{"990011", 1}));
+        recipeMap.put("110006", List.of(new Object[]{"990002", 18}, new Object[]{"990011", 1}));
+        recipeMap.put("110007", List.of(new Object[]{"990002", 18}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        recipeMap.put("110008", List.of(new Object[]{"990002", 18}, new Object[]{"990003", 180}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        recipeMap.put("110009", List.of(new Object[]{"990002", 18}, new Object[]{"990003", 160}, new Object[]{"990011", 1}));
+        recipeMap.put("110010", List.of(new Object[]{"990002", 22}, new Object[]{"990007", 20}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        recipeMap.put("110011", List.of(new Object[]{"990002", 18}, new Object[]{"990003", 150}, new Object[]{"990009", 20}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+
+        recipeMap.put("120001", List.of(new Object[]{"990005", 8}, new Object[]{"990007", 30}, new Object[]{"990008", 80}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        for (String teaCode : List.of("120002", "120003", "120004", "120005", "120006", "120007", "120008")) {
+            recipeMap.put(teaCode, List.of(new Object[]{"990005", 8}, new Object[]{"990007", 25}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        }
+
+        recipeMap.put("130001", List.of(new Object[]{"990003", 180}, new Object[]{"990010", 50}, new Object[]{"990009", 20}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        recipeMap.put("130004", List.of(new Object[]{"990006", 8}, new Object[]{"990003", 120}, new Object[]{"990009", 30}, new Object[]{"990010", 40}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        for (String mtCode : List.of("130002", "130003", "130005", "130006", "130007")) {
+            recipeMap.put(mtCode, List.of(new Object[]{"990005", 8}, new Object[]{"990003", 100}, new Object[]{"990009", 30}, new Object[]{"990010", 40}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        }
+
+        recipeMap.put("140001", List.of(new Object[]{"990001", 20}, new Object[]{"990004", 35}, new Object[]{"990009", 60}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        recipeMap.put("140002", List.of(new Object[]{"990006", 10}, new Object[]{"990003", 100}, new Object[]{"990009", 40}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        for (String frCode : List.of("140003", "140004", "140005", "140006")) {
+            recipeMap.put(frCode, List.of(new Object[]{"990003", 80}, new Object[]{"990004", 35}, new Object[]{"990009", 30}, new Object[]{"990011", 1}, new Object[]{"990012", 1}));
+        }
+
+        int createdRecipes = 0;
+        for (Map.Entry<String, List<Object[]>> entry : recipeMap.entrySet()) {
+            Product prod = byCode.get(entry.getKey());
+            if (prod == null) continue;
+            for (Object[] spec : entry.getValue()) {
+                Product ing = byCode.get((String) spec[0]);
+                if (ing == null) continue;
+                recipeRepo.save(ProductRecipe.builder()
+                        .product(prod)
+                        .ingredient(ing)
+                        .quantityRequired(BigDecimal.valueOf(((Number) spec[1]).intValue()))
+                        .unit(ing.getEffectiveRecipeUnit())
+                        .build());
+                createdRecipes++;
+            }
+        }
+        log.info("🧪 Đã khởi tạo {} định mức công thức pha chế (BOM) mẫu cho đồ uống.", createdRecipes);
     }
 }

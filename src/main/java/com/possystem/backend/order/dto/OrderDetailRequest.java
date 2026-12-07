@@ -18,4 +18,6 @@ public class OrderDetailRequest {
     @NotNull(message = "Số lượng không được để trống")
     @Min(value = 1, message = "Số lượng mua tối thiểu là 1")
     Integer quantity;
+
+    String note;
 }

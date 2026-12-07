@@ -4,6 +4,7 @@ import com.possystem.backend.common.util.CurrencyUtils;
 import com.possystem.backend.order.dto.OrderDetailResponse;
 import com.possystem.backend.order.dto.OrderResponse;
 import com.possystem.backend.payment.dto.PaymentResponse;
+import org.springframework.web.util.HtmlUtils;
 
 import java.math.BigDecimal;
 import java.time.format.DateTimeFormatter;
@@ -17,32 +18,49 @@ public final class ThermalReceiptRenderer {
     private ThermalReceiptRenderer() {
     }
 
+    private static String esc(String raw) {
+        return raw == null ? "" : HtmlUtils.htmlEscape(raw, "UTF-8");
+    }
+
     public static String render(PaymentResponse payment, OrderResponse order, String username) {
         StringBuilder items = new StringBuilder();
 
         for (OrderDetailResponse item : order.getOrderDetails()) {
-            BigDecimal subtotal = item.getPrice().multiply(BigDecimal.valueOf(item.getQuantity()));
+            BigDecimal unitPrice = item.getPrice() != null ? item.getPrice() : BigDecimal.ZERO;
+            int qty = item.getQuantity() != null ? item.getQuantity() : 1;
+            BigDecimal subtotal = unitPrice.multiply(BigDecimal.valueOf(qty));
+            String noteHtml = (item.getNote() != null && !item.getNote().isBlank())
+                    ? "<div class=\"small\" style=\"color:#444;font-style:italic;\">* " + esc(item.getNote().trim()) + "</div>"
+                    : "";
 
             items.append("""
                     <div class="item">
                         <div class="name">%s</div>
+                        %s
                         <div class="line small">
                             <span>%dx%s</span>
                             <span>%s</span>
                         </div>
                     </div>
                     """.formatted(
-                    item.getName(),
-                    item.getQuantity(),
-                    CurrencyUtils.formatShort(item.getPrice()),
+                    esc(item.getName()),
+                    noteHtml,
+                    qty,
+                    CurrencyUtils.formatShort(unitPrice),
                     CurrencyUtils.formatShort(subtotal)));
         }
 
         BigDecimal orderDiscount = order.getDiscountAmount() != null ? order.getDiscountAmount() : BigDecimal.ZERO;
         BigDecimal pointDiscount = payment.getPointDiscount() != null ? payment.getPointDiscount() : BigDecimal.ZERO;
         BigDecimal totalDiscount = orderDiscount.add(pointDiscount);
-        String terminalLabel = formatTerminalLabel(
-                payment.getTerminalId() != null ? payment.getTerminalId() : order.getTerminalId());
+        String terminalLabel = esc(formatTerminalLabel(
+                payment.getTerminalId() != null ? payment.getTerminalId() : order.getTerminalId()));
+        String customerDisplay = esc(formatCustomerDisplay(payment.getFullName(), payment.getUserPhone()));
+        String loyaltySection = buildLoyaltyHtml(payment);
+        String safeOrderCode = esc(order.getOrderCode() != null ? order.getOrderCode() : "-");
+        String safeTxnId = esc(payment.getTransactionId() != null ? payment.getTransactionId() : "-");
+        String safeMethod = esc(payment.getMethod() != null ? payment.getMethod().name() : "CASH");
+        String safeUsername = esc(username != null ? username : "Staff");
 
         return """
                 <html>
@@ -86,6 +104,7 @@ public final class ThermalReceiptRenderer {
                     <div class="line"><span>Total</span><span>%s</span></div>
                     <div class="line"><span>Discount</span><span>-%s</span></div>
                     <div class="line total"><span>Final</span><span>%s</span></div>
+                    %s
 
                     <hr/>
 
@@ -110,19 +129,63 @@ public final class ThermalReceiptRenderer {
                 </html>
                 """.formatted(
                 terminalLabel,
-                order.getOrderCode() != null ? order.getOrderCode() : "-",
+                safeOrderCode,
                 payment.getPaymentDate().format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")),
-                payment.getFullName() != null ? payment.getFullName() : "Guest",
+                customerDisplay,
                 items.toString(),
                 CurrencyUtils.formatShort(order.getTotalPrice()),
                 CurrencyUtils.formatShort(totalDiscount),
                 CurrencyUtils.formatShort(payment.getAmount()),
-                payment.getMethod() != null ? payment.getMethod().name() : "CASH",
+                loyaltySection,
+                safeMethod,
                 CurrencyUtils.formatShort(payment.getCashReceived()),
                 CurrencyUtils.formatShort(payment.getChangeAmount()),
-                payment.getTransactionId(),
+                safeTxnId,
                 terminalLabel,
-                username);
+                safeUsername);
+    }
+
+    private static String formatCustomerDisplay(String fullName, String phone) {
+        String name = (fullName != null && !fullName.isBlank()) ? fullName.trim() : "Khách vãng lai";
+        String maskedPhone = maskPhone(phone);
+        if (maskedPhone.isEmpty()) {
+            return name;
+        }
+        return name + " (" + maskedPhone + ")";
+    }
+
+    private static String maskPhone(String phone) {
+        if (phone == null || phone.isBlank()) {
+            return "";
+        }
+        String clean = phone.trim();
+        if (clean.length() >= 7) {
+            return clean.substring(0, 4) + "***" + clean.substring(clean.length() - 3);
+        }
+        if (clean.length() > 3) {
+            return "***" + clean.substring(clean.length() - 3);
+        }
+        return "***";
+    }
+
+    private static String buildLoyaltyHtml(PaymentResponse payment) {
+        int used = payment.getUsedPoints() != null ? payment.getUsedPoints() : 0;
+        int earned = payment.getEarnedPoints() != null ? payment.getEarnedPoints() : 0;
+        if (used <= 0 && earned <= 0) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        if (used > 0) {
+            sb.append("<div class=\"line small\"><span>Diem da dung</span><span>-")
+                    .append(used)
+                    .append(" diem</span></div>");
+        }
+        if (earned > 0) {
+            sb.append("<div class=\"line small\"><span>Diem tich luy</span><span>+")
+                    .append(earned)
+                    .append(" diem</span></div>");
+        }
+        return sb.toString();
     }
 
     private static String formatTerminalLabel(String terminalId) {

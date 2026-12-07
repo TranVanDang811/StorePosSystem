@@ -26,34 +26,34 @@ public interface PaymentRepository extends JpaRepository<Payment, String> {
     List<Payment> findByPaymentDateBetween(LocalDateTime start, LocalDateTime end);
 
     @Query("""
-SELECT COALESCE(SUM(p.amount),0)
+SELECT COALESCE(SUM(p.amount - COALESCE(p.totalRefunded, 0)), 0)
 FROM Payment p
-WHERE p.status = 'SUCCESS'
+WHERE p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED')
 AND p.paymentDate BETWEEN :start AND :end
 """)
     BigDecimal getRevenueBetween(LocalDateTime start, LocalDateTime end);
 
     @Query("""
-SELECT FUNCTION('DATE', p.paymentDate), COALESCE(SUM(p.amount), 0)
+SELECT FUNCTION('DATE', p.paymentDate), COALESCE(SUM(p.amount - COALESCE(p.totalRefunded, 0)), 0)
 FROM Payment p
-WHERE p.status = 'SUCCESS'
+WHERE p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED')
 AND p.paymentDate >= :start AND p.paymentDate < :end
 GROUP BY FUNCTION('DATE', p.paymentDate)
 """)
     List<Object[]> getDailyRevenueBetween(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
 
     @Query("""
-SELECT COALESCE(SUM(p.amount),0)
+SELECT COALESCE(SUM(COALESCE(p.totalRefunded, 0)), 0)
 FROM Payment p
-WHERE p.status = 'REFUNDED'
+WHERE p.status IN ('PARTIALLY_REFUNDED', 'REFUNDED')
 AND p.paymentDate BETWEEN :start AND :end
 """)
     BigDecimal getTotalRefundBetween(LocalDateTime start, LocalDateTime end);
 
     @Query("""
-SELECT p.method, COALESCE(SUM(p.amount), 0)
+SELECT p.method, COALESCE(SUM(p.amount - COALESCE(p.totalRefunded, 0)), 0)
 FROM Payment p
-WHERE p.status = 'SUCCESS'
+WHERE p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED')
 AND p.paymentDate BETWEEN :start AND :end
 GROUP BY p.method
 """)
@@ -63,7 +63,7 @@ GROUP BY p.method
 SELECT COUNT(DISTINCT p.user.id)
 FROM Payment p
 WHERE p.user IS NOT NULL
-AND p.status = 'SUCCESS'
+AND p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED')
 AND p.paymentDate BETWEEN :start AND :end
 """)
     long countMemberCustomersToday(LocalDateTime start, LocalDateTime end);
@@ -72,25 +72,25 @@ AND p.paymentDate BETWEEN :start AND :end
 SELECT COUNT(p)
 FROM Payment p
 WHERE p.user IS NULL
-AND p.status = 'SUCCESS'
+AND p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED')
 AND p.paymentDate BETWEEN :start AND :end
 """)
     long countGuestCustomersToday(LocalDateTime start, LocalDateTime end);
 
     @Query("""
-SELECT COALESCE(SUM(p.amount),0)
+SELECT COALESCE(SUM(p.amount), 0)
 FROM Payment p
 WHERE p.method = 'CASH'
-AND p.status = 'SUCCESS'
+AND p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED')
 AND p.paymentDate BETWEEN :start AND :end
 """)
     BigDecimal sumCashByShift(LocalDateTime start, LocalDateTime end);
 
     @Query("""
-SELECT COALESCE(SUM(p.amount),0)
+SELECT COALESCE(SUM(p.amount), 0)
 FROM Payment p
 WHERE p.method = 'CASH'
-AND p.status = 'SUCCESS'
+AND p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED')
 AND p.paymentDate BETWEEN :start AND :end
 AND (:terminalId IS NULL OR p.terminalId = :terminalId)
 """)
@@ -99,7 +99,7 @@ AND (:terminalId IS NULL OR p.terminalId = :terminalId)
     @Query("""
 SELECT COUNT(p)
 FROM Payment p
-WHERE p.status = 'SUCCESS'
+WHERE p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED')
 AND p.paymentDate BETWEEN :start AND :end
 """)
     long countPaidOrders(LocalDateTime start, LocalDateTime end);
@@ -107,7 +107,7 @@ AND p.paymentDate BETWEEN :start AND :end
     @Query("""
 SELECT COUNT(p)
 FROM Payment p
-WHERE p.status = 'SUCCESS'
+WHERE p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED')
 AND p.paymentDate BETWEEN :start AND :end
 AND (:terminalId IS NULL OR p.terminalId = :terminalId)
 """)
@@ -117,7 +117,7 @@ AND (:terminalId IS NULL OR p.terminalId = :terminalId)
 SELECT COUNT(DISTINCT p.user.id)
 FROM Payment p
 WHERE p.user IS NOT NULL
-AND p.status = 'SUCCESS'
+AND p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED')
 AND p.paymentDate BETWEEN :start AND :end
 """)
     long countCustomers(LocalDateTime start, LocalDateTime end);
@@ -126,7 +126,7 @@ AND p.paymentDate BETWEEN :start AND :end
 SELECT COUNT(DISTINCT p.user.id)
 FROM Payment p
 WHERE p.user IS NOT NULL
-AND p.status = 'SUCCESS'
+AND p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED')
 AND p.paymentDate BETWEEN :start AND :end
 AND (:terminalId IS NULL OR p.terminalId = :terminalId)
 """)
@@ -136,7 +136,7 @@ AND (:terminalId IS NULL OR p.terminalId = :terminalId)
 SELECT COALESCE(SUM(p.totalRefunded), 0)
 FROM Payment p
 WHERE p.method = 'CASH'
-AND p.status IN ('SUCCESS', 'REFUNDED')
+AND p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED')
 AND p.paymentDate BETWEEN :start AND :end
 """)
     BigDecimal sumCashRefunds(LocalDateTime start, LocalDateTime end);
@@ -145,7 +145,7 @@ AND p.paymentDate BETWEEN :start AND :end
 SELECT COALESCE(SUM(p.totalRefunded), 0)
 FROM Payment p
 WHERE p.method = 'CASH'
-AND p.status IN ('SUCCESS', 'REFUNDED')
+AND p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED')
 AND p.paymentDate BETWEEN :start AND :end
 AND (:terminalId IS NULL OR p.terminalId = :terminalId)
 """)
@@ -185,9 +185,9 @@ ORDER BY p.paymentDate DESC
     @Query("""
 SELECT 
     COUNT(p),
-    SUM(CASE WHEN p.status = com.possystem.backend.common.enums.PaymentStatus.SUCCESS THEN p.amount END),
-    SUM(CASE WHEN p.status = com.possystem.backend.common.enums.PaymentStatus.SUCCESS AND p.method = com.possystem.backend.common.enums.PaymentMethod.CASH THEN p.amount END),
-    SUM(CASE WHEN p.status = com.possystem.backend.common.enums.PaymentStatus.SUCCESS AND p.method != com.possystem.backend.common.enums.PaymentMethod.CASH THEN p.amount END),
+    SUM(CASE WHEN p.status IN (com.possystem.backend.common.enums.PaymentStatus.SUCCESS, com.possystem.backend.common.enums.PaymentStatus.PARTIALLY_REFUNDED) THEN (p.amount - COALESCE(p.totalRefunded, 0)) END),
+    SUM(CASE WHEN p.status IN (com.possystem.backend.common.enums.PaymentStatus.SUCCESS, com.possystem.backend.common.enums.PaymentStatus.PARTIALLY_REFUNDED) AND p.method = com.possystem.backend.common.enums.PaymentMethod.CASH THEN (p.amount - COALESCE(p.totalRefunded, 0)) END),
+    SUM(CASE WHEN p.status IN (com.possystem.backend.common.enums.PaymentStatus.SUCCESS, com.possystem.backend.common.enums.PaymentStatus.PARTIALLY_REFUNDED) AND p.method != com.possystem.backend.common.enums.PaymentMethod.CASH THEN (p.amount - COALESCE(p.totalRefunded, 0)) END),
     SUM(p.totalRefunded)
 FROM Payment p
 LEFT JOIN p.user u
@@ -225,9 +225,16 @@ AND (
     Page<Payment> findByUserId(@Param("userId") String userId, Pageable pageable);
 
     @Query("""
-        SELECT COUNT(p), COALESCE(SUM(p.amount), 0.0), MAX(p.paymentDate)
+        SELECT COUNT(p), COALESCE(SUM(p.amount - COALESCE(p.totalRefunded, 0)), 0.0), MAX(p.paymentDate)
         FROM Payment p
-        WHERE p.user.id = :userId AND p.status = com.possystem.backend.common.enums.PaymentStatus.SUCCESS
+        WHERE p.user.id = :userId AND p.status IN (com.possystem.backend.common.enums.PaymentStatus.SUCCESS, com.possystem.backend.common.enums.PaymentStatus.PARTIALLY_REFUNDED)
     """)
     Object getCustomerSpendingStats(@Param("userId") String userId);
+
+    long countByUser_IdAndStatusAndPaymentDateBetween(
+            String userId,
+            PaymentStatus status,
+            LocalDateTime start,
+            LocalDateTime end
+    );
 }

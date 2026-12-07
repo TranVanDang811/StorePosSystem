@@ -2,6 +2,7 @@ package com.possystem.backend.shift.util;
 
 import com.possystem.backend.common.util.CurrencyUtils;
 import com.possystem.backend.shift.dto.ShiftClosingReportResponse;
+import org.springframework.web.util.HtmlUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -14,6 +15,10 @@ import java.time.format.DateTimeFormatter;
 public final class ShiftReportRenderer {
 
     private ShiftReportRenderer() {
+    }
+
+    private static String esc(String raw) {
+        return raw == null ? "" : HtmlUtils.htmlEscape(raw, "UTF-8");
     }
 
     public static String render(ShiftClosingReportResponse r) {
@@ -108,12 +113,12 @@ public final class ShiftReportRenderer {
                 </body>
                 </html>
                 """.formatted(
-                r.getShiftCode(),
-                formatTerminalLabel(r.getTerminalId()),
+                esc(r.getShiftCode()),
+                esc(formatTerminalLabel(r.getTerminalId())),
                 formatDateTime(r.getStartTime()),
                 formatDateTime(r.getEndTime()),
-                r.getOpenedByName() != null ? r.getOpenedByName() : "",
-                r.getClosedByName() != null ? r.getClosedByName() : "",
+                esc(r.getOpenedByName()),
+                esc(r.getClosedByName()),
                 denominations,
                 CurrencyUtils.formatShort(r.getOpeningCash()),
                 CurrencyUtils.formatShort(r.getCashSales()),

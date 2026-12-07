@@ -12,6 +12,7 @@ import com.possystem.backend.common.enums.OrderStatus;
 import com.possystem.backend.common.enums.PaymentMethod;
 import com.possystem.backend.common.enums.PaymentStatus;
 import com.possystem.backend.common.enums.ProductStatus;
+import com.possystem.backend.common.enums.ProductType;
 import com.possystem.backend.common.exception.AppException;
 import com.possystem.backend.common.exception.ErrorCode;
 import com.possystem.backend.common.observability.PosBusinessMetrics;
@@ -33,15 +34,23 @@ import com.possystem.backend.payment.repository.PaymentRepository;
 import com.possystem.backend.payment.service.PaymentService;
 import com.possystem.backend.payment.util.ThermalReceiptRenderer;
 import com.possystem.backend.product.entity.Product;
+import com.possystem.backend.product.entity.ProductRecipe;
 import com.possystem.backend.common.enums.ShiftStatus;
+import com.possystem.backend.product.repository.ProductRecipeRepository;
 import com.possystem.backend.product.repository.ProductRepository;
 import com.possystem.backend.shift.repository.ShiftRepository;
 import com.possystem.backend.shift.service.PosTerminalSessionService;
+import com.possystem.backend.role.entity.Role;
+import com.possystem.backend.role.repository.RoleRepository;
 import com.possystem.backend.user.dto.CustomerHistoryResponse;
+import com.possystem.backend.user.dto.LoyaltyAdjustmentRequest;
+import com.possystem.backend.user.dto.LoyaltyTransactionResponse;
 import com.possystem.backend.user.entity.CustomerProfile;
 import com.possystem.backend.user.entity.User;
 import com.possystem.backend.user.repository.CustomerProfileRepository;
 import com.possystem.backend.user.repository.UserRepository;
+import com.possystem.backend.user.util.UserLookupHelper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -75,6 +84,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 
 @Slf4j
@@ -83,6 +93,9 @@ import java.util.List;
 @Transactional(readOnly = true)
 @FieldDefaults(level = AccessLevel.PRIVATE, makeFinal = true)
 public class PaymentServiceImpl implements PaymentService {
+    private static final int MAX_SELF_LOYALTY_ORDERS_PER_DAY = 2;
+    private static final int MAX_LOYALTY_ORDERS_PER_PHONE_PER_DAY = 4;
+
     PaymentRepository paymentRepository;
     OrderRepository orderRepository;
     PaymentMapper paymentMapper;
@@ -99,6 +112,12 @@ public class PaymentServiceImpl implements PaymentService {
     CacheInvalidationService cacheInvalidationService;
     PosBusinessMetrics businessMetrics;
     PosTerminalSessionService posTerminalSessionService;
+    @lombok.experimental.NonFinal
+    @Autowired(required = false)
+    RoleRepository roleRepository;
+    @lombok.experimental.NonFinal
+    @Autowired(required = false)
+    ProductRecipeRepository productRecipeRepository;
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
     @Transactional
@@ -107,7 +126,13 @@ public class PaymentServiceImpl implements PaymentService {
         // =========================
         // 0. SHIFT GUARD: Bắt buộc phải có ca làm việc đang mở (Hỗ trợ đa quầy)
         // =========================
-        if (!shiftRepository.existsByStatus(ShiftStatus.OPEN)) {
+        String effectiveTerminalId = (request.getTerminalId() != null && !request.getTerminalId().isBlank())
+                ? request.getTerminalId().trim().toUpperCase(java.util.Locale.ROOT)
+                : "POS_1";
+        boolean hasOpenShift = (request.getTerminalId() != null && !request.getTerminalId().isBlank())
+                ? shiftRepository.existsByStatusAndTerminalId(ShiftStatus.OPEN, effectiveTerminalId)
+                : shiftRepository.existsByStatus(ShiftStatus.OPEN);
+        if (!hasOpenShift) {
             throw new AppException(ErrorCode.NO_OPENED_SHIFT);
         }
 
@@ -124,19 +149,6 @@ public class PaymentServiceImpl implements PaymentService {
                 return replay;
             }
         }
-
-        User user = null;
-        CustomerProfile profile = null;
-        // =========================
-        if (request.getUserPhone() != null && !request.getUserPhone().isBlank()) {
-
-            user = userRepository.findByPhone(request.getUserPhone())
-                    .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
-
-            profile = user.getCustomerProfile();
-        }
-
-        // =========================
 
         Orders order = orderRepository.findById(request.getOrderId())
                 .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
@@ -158,6 +170,27 @@ public class PaymentServiceImpl implements PaymentService {
             throw new AppException(ErrorCode.PAYMENT_ALREADY_EXISTS);
         }
 
+        User user = null;
+        CustomerProfile profile = null;
+        CustomerProfile lockedProfile = null;
+        if (request.getUserPhone() != null && !request.getUserPhone().isBlank()) {
+            user = UserLookupHelper.findBestByPhone(userRepository, request.getUserPhone())
+                    .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+
+            Authentication preCheckAuth = SecurityContextHolder.getContext().getAuthentication();
+            String cashierName = (preCheckAuth != null && preCheckAuth.isAuthenticated() && preCheckAuth.getName() != null)
+                    ? preCheckAuth.getName()
+                    : null;
+
+            profile = ensureCustomerProfileForUser(user);
+            if (profile != null) {
+                lockedProfile = profile.getId() != null
+                        ? customerProfileRepository.findByIdWithLock(profile.getId()).orElse(profile)
+                        : profile;
+            }
+            assertLoyaltyFrequencyWithinLimits(order, user, cashierName);
+        }
+
         try {
             BigDecimal orderFinalAmount = order.getFinalAmount();
 
@@ -165,20 +198,65 @@ public class PaymentServiceImpl implements PaymentService {
                 throw new AppException(ErrorCode.INVALID_ORDER_AMOUNT);
             }
 
-            // 1. Pessimistic Locking on products to serialize concurrent stock deductions
+            // 1. Deterministic Pessimistic Locking on products (sorted IDs prevent cross-order deadlocks)
             Set<String> productIds = order.getOrderDetails().stream()
                     .map(detail -> detail.getProduct().getId())
-                    .collect(Collectors.toSet());
+                    .collect(Collectors.toCollection(java.util.TreeSet::new));
+            List<String> sortedProductIds = new ArrayList<>(productIds);
 
-            Map<String, Product> lockedProductMap = productRepository.findAllByIdWithLock(productIds).stream()
+            Map<String, Product> lockedProductMap = productRepository.findAllByIdWithLock(sortedProductIds).stream()
                     .collect(Collectors.toMap(Product::getId, p -> p));
 
-            // Validate stock availability under lock
+            Map<String, List<ProductRecipe>> recipesByProductId = new java.util.HashMap<>();
+            if (productRecipeRepository != null && !productIds.isEmpty()) {
+                List<ProductRecipe> foundRecipes = productRecipeRepository.findByProduct_IdIn(productIds);
+                if (foundRecipes != null) {
+                    for (ProductRecipe r : foundRecipes) {
+                        if (r.getProduct() != null && r.getProduct().getId() != null) {
+                            recipesByProductId
+                                    .computeIfAbsent(r.getProduct().getId(), k -> new ArrayList<>())
+                                    .add(r);
+                        }
+                    }
+                }
+            }
+
+            Map<String, BigDecimal> ingredientRequiredQtyMap = new java.util.LinkedHashMap<>();
+
+            // Validate stock availability under lock (direct items vs recipe ingredients)
             for (OrderDetail detail : order.getOrderDetails()) {
                 Product product = lockedProductMap.getOrDefault(detail.getProduct().getId(), detail.getProduct());
-                if (product == null || product.getStock() < detail.getQuantity()) {
+                if (product == null) {
+                    throw new AppException(ErrorCode.PRODUCT_OUT_OF_STOCK, "Sản phẩm không tồn tại");
+                }
+                List<ProductRecipe> recipes = recipesByProductId.getOrDefault(product.getId(), List.of());
+                if (product.getProductType() == ProductType.PREPARED && !recipes.isEmpty()) {
+                    for (ProductRecipe r : recipes) {
+                        if (r.getIngredient() == null || r.getIngredient().getId() == null) {
+                            continue;
+                        }
+                        BigDecimal needed = r.getQuantityRequired()
+                                .multiply(BigDecimal.valueOf(detail.getQuantity()));
+                        ingredientRequiredQtyMap.merge(r.getIngredient().getId(), needed, BigDecimal::add);
+                    }
+                } else if (product.getStock() < detail.getQuantity()) {
                     throw new AppException(ErrorCode.PRODUCT_OUT_OF_STOCK,
-                            "Sản phẩm " + (product != null ? product.getName() : "") + " đã hết hoặc không đủ tồn kho");
+                            "Sản phẩm " + product.getName() + " đã hết hoặc không đủ tồn kho");
+                }
+            }
+
+            Map<String, Product> lockedIngredientMap = new java.util.HashMap<>();
+            if (!ingredientRequiredQtyMap.isEmpty()) {
+                List<String> sortedIngIds = new ArrayList<>(new java.util.TreeSet<>(ingredientRequiredQtyMap.keySet()));
+                productRepository.findAllByIdWithLock(sortedIngIds)
+                        .forEach(ing -> lockedIngredientMap.put(ing.getId(), ing));
+                for (Map.Entry<String, BigDecimal> entry : ingredientRequiredQtyMap.entrySet()) {
+                    Product ing = lockedIngredientMap.get(entry.getKey());
+                    if (ing == null || ing.getAvailableRecipeQuantity().compareTo(entry.getValue()) < 0) {
+                        throw new AppException(ErrorCode.PRODUCT_OUT_OF_STOCK,
+                                "Nguyên liệu '" + (ing != null ? ing.getName() : entry.getKey())
+                                        + "' không đủ để pha chế đơn hàng!");
+                    }
                 }
             }
 
@@ -186,11 +264,6 @@ public class PaymentServiceImpl implements PaymentService {
 
             int actualUsedPoints = 0;
             BigDecimal pointDiscount = BigDecimal.ZERO;
-
-            CustomerProfile lockedProfile = null;
-            if (profile != null) {
-                lockedProfile = customerProfileRepository.findByIdWithLock(profile.getId()).orElse(profile);
-            }
 
             if (lockedProfile != null && request.getUsedPoints() != null && request.getUsedPoints() > 0) {
 
@@ -276,10 +349,6 @@ public class PaymentServiceImpl implements PaymentService {
 
             // =========================
 
-            String effectiveTerminalId = (request.getTerminalId() != null && !request.getTerminalId().isBlank())
-                    ? request.getTerminalId().trim().toUpperCase()
-                    : "POS_1";
-
             if (posTerminalSessionService != null) {
                 Authentication auth = SecurityContextHolder.getContext().getAuthentication();
                 if (auth != null && auth.isAuthenticated() && auth.getName() != null) {
@@ -313,6 +382,11 @@ public class PaymentServiceImpl implements PaymentService {
             List<Map<String, Object>> stockEvents = new ArrayList<>();
             for (OrderDetail detail : order.getOrderDetails()) {
                 Product product = lockedProductMap.getOrDefault(detail.getProduct().getId(), detail.getProduct());
+                List<ProductRecipe> recipes = recipesByProductId.getOrDefault(product.getId(), List.of());
+                if (product.getProductType() == ProductType.PREPARED && !recipes.isEmpty()) {
+                    // Món chế biến trừ kho theo nguyên liệu phía dưới
+                    continue;
+                }
                 int beforeStock = product.getStock();
                 product.deductStock(detail.getQuantity());
                 productRepository.save(product);
@@ -340,6 +414,41 @@ public class PaymentServiceImpl implements PaymentService {
                 invPayload.put("referenceId", order.getId());
                 stockEvents.add(invPayload);
             }
+
+            if (!ingredientRequiredQtyMap.isEmpty()) {
+                for (Map.Entry<String, BigDecimal> entry : ingredientRequiredQtyMap.entrySet()) {
+                    Product ing = lockedIngredientMap.get(entry.getKey());
+                    if (ing == null) continue;
+                    int beforeStock = ing.getStock();
+                    int wholeUnitsDeducted = ing.deductIngredientRecipeQuantity(entry.getValue());
+                    productRepository.save(ing);
+
+                    if (wholeUnitsDeducted > 0) {
+                        StockMovement movement = StockMovement.builder()
+                                .product(ing)
+                                .movementType("RECIPE_SALE")
+                                .referenceId(order.getId())
+                                .quantityBefore(beforeStock)
+                                .quantityChange(-wholeUnitsDeducted)
+                                .quantityAfter(ing.getStock())
+                                .note("Tiêu hao nguyên liệu pha chế - Đơn " + order.getOrderCode())
+                                .createdBy(user != null ? user.getId() : null)
+                                .build();
+                        stockMovementRepository.save(movement);
+
+                        Map<String, Object> invPayload = new java.util.LinkedHashMap<>();
+                        invPayload.put("productId", ing.getId());
+                        invPayload.put("productCode", ing.getProductCode());
+                        invPayload.put("productName", ing.getName());
+                        invPayload.put("movementType", "RECIPE_SALE");
+                        invPayload.put("beforeStock", beforeStock);
+                        invPayload.put("quantityChange", -wholeUnitsDeducted);
+                        invPayload.put("afterStock", ing.getStock());
+                        invPayload.put("referenceId", order.getId());
+                        stockEvents.add(invPayload);
+                    }
+                }
+            }
             order.setStatus(OrderStatus.PAID);
             order.setTerminalId(effectiveTerminalId);
             orderRepository.save(order);
@@ -357,11 +466,15 @@ public class PaymentServiceImpl implements PaymentService {
             response.setRemainingPoints(remainingPoints);
             response.setUsedPoints(actualUsedPoints);
 
+            Authentication currentAuth = SecurityContextHolder.getContext().getAuthentication();
+            String cashierUsername = (currentAuth != null && currentAuth.isAuthenticated() && currentAuth.getName() != null)
+                    ? currentAuth.getName()
+                    : null;
+            String actorName = cashierUsername != null ? cashierUsername : "Guest";
+
             if (orderMapper != null) {
                 OrderResponse orderRes = orderMapper.toResponse(order);
                 if (orderRes != null) {
-                    Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-                    String actorName = (auth != null && auth.getName() != null) ? auth.getName() : "Guest";
                     response.setInvoiceHtml(ThermalReceiptRenderer.render(response, orderRes, actorName));
                 }
             }
@@ -377,6 +490,9 @@ public class PaymentServiceImpl implements PaymentService {
                 paymentPayload.put("finalAmount", response.getFinalAmount());
                 paymentPayload.put("method", payment.getMethod() != null ? payment.getMethod().name() : null);
                 paymentPayload.put("transactionId", payment.getTransactionId());
+                if (cashierUsername != null) {
+                    paymentPayload.put("actor", cashierUsername);
+                }
                 paymentPayload.put("userId", user != null ? user.getId() : null);
                 paymentPayload.put("userPhone", user != null ? user.getPhone() : null);
                 paymentPayload.put("earnedPoints", earnedPoints);
@@ -431,6 +547,32 @@ public class PaymentServiceImpl implements PaymentService {
                             order.getOrderCode(),
                             loyaltyPayload);
                 }
+
+                boolean isSelfLoyaltyPurchase = user != null
+                        && cashierUsername != null
+                        && user.getUsername() != null
+                        && cashierUsername.equalsIgnoreCase(user.getUsername());
+                if (isSelfLoyaltyPurchase) {
+                    Map<String, Object> selfLoyaltyPayload = new java.util.LinkedHashMap<>();
+                    selfLoyaltyPayload.put("actor", cashierUsername);
+                    selfLoyaltyPayload.put("cashier", cashierUsername);
+                    selfLoyaltyPayload.put("userId", user.getId());
+                    selfLoyaltyPayload.put("userPhone", user.getPhone());
+                    selfLoyaltyPayload.put("customerName", user.getFullName());
+                    selfLoyaltyPayload.put("orderId", order.getId());
+                    selfLoyaltyPayload.put("orderCode", order.getOrderCode());
+                    selfLoyaltyPayload.put("paymentId", payment.getId());
+                    selfLoyaltyPayload.put("pointsEarned", earnedPoints);
+                    selfLoyaltyPayload.put("usedPoints", actualUsedPoints);
+                    selfLoyaltyPayload.put("balanceAfter", remainingPoints);
+                    outboxPublisher.publishInCurrentTransaction(
+                            "LOYALTY",
+                            lockedProfile != null ? lockedProfile.getId() : user.getId(),
+                            PosEventType.SELF_LOYALTY_PURCHASE,
+                            "user:" + user.getId(),
+                            order.getOrderCode(),
+                            selfLoyaltyPayload);
+                }
             }
 
             if (cacheInvalidationService != null) {
@@ -454,6 +596,71 @@ public class PaymentServiceImpl implements PaymentService {
             }
             publishPaymentFailedSafely(order, request.getMethod(), ex.getMessage());
             throw ex;
+        }
+    }
+
+    private void assertLoyaltyFrequencyWithinLimits(Orders order, User user, String cashierUsername) {
+        if (user == null || user.getId() == null) {
+            return;
+        }
+        LocalDate today = LocalDate.now();
+        LocalDateTime startOfDay = today.atStartOfDay();
+        LocalDateTime endOfDay = today.atTime(23, 59, 59, 999999999);
+
+        long todayLoyaltyOrders = paymentRepository.countByUser_IdAndStatusAndPaymentDateBetween(
+                user.getId(), PaymentStatus.SUCCESS, startOfDay, endOfDay);
+
+        boolean isSelfLoyaltyPurchase = cashierUsername != null
+                && user.getUsername() != null
+                && cashierUsername.equalsIgnoreCase(user.getUsername());
+
+        if (isSelfLoyaltyPurchase && todayLoyaltyOrders >= MAX_SELF_LOYALTY_ORDERS_PER_DAY) {
+            publishLoyaltyFraudSuspectedSafely(
+                    order, user, cashierUsername, "SELF_LOYALTY_DAILY_LIMIT",
+                    todayLoyaltyOrders + 1, MAX_SELF_LOYALTY_ORDERS_PER_DAY);
+            throw new AppException(ErrorCode.SELF_LOYALTY_DAILY_LIMIT_EXCEEDED);
+        }
+
+        if (todayLoyaltyOrders >= MAX_LOYALTY_ORDERS_PER_PHONE_PER_DAY) {
+            publishLoyaltyFraudSuspectedSafely(
+                    order, user, cashierUsername, "PHONE_VELOCITY_LIMIT",
+                    todayLoyaltyOrders + 1, MAX_LOYALTY_ORDERS_PER_PHONE_PER_DAY);
+            throw new AppException(ErrorCode.LOYALTY_DAILY_LIMIT_EXCEEDED);
+        }
+    }
+
+    private void publishLoyaltyFraudSuspectedSafely(
+            Orders order,
+            User user,
+            String cashierUsername,
+            String ruleCode,
+            long attemptCount,
+            int limit) {
+        if (outboxPublisher == null || order == null || user == null) {
+            return;
+        }
+        try {
+            Map<String, Object> fraudPayload = new java.util.LinkedHashMap<>();
+            fraudPayload.put("actor", cashierUsername != null ? cashierUsername : "SYSTEM");
+            fraudPayload.put("cashier", cashierUsername != null ? cashierUsername : "SYSTEM");
+            fraudPayload.put("ruleCode", ruleCode);
+            fraudPayload.put("attemptCount", attemptCount);
+            fraudPayload.put("limit", limit);
+            fraudPayload.put("userId", user.getId());
+            fraudPayload.put("userPhone", user.getPhone());
+            fraudPayload.put("customerName", user.getFullName());
+            fraudPayload.put("orderId", order.getId());
+            fraudPayload.put("orderCode", order.getOrderCode());
+            outboxPublisher.publishFailureInNewTransaction(
+                    "LOYALTY",
+                    user.getId(),
+                    PosEventType.LOYALTY_FRAUD_SUSPECTED,
+                    "user:" + user.getId(),
+                    order.getOrderCode(),
+                    fraudPayload);
+        } catch (Exception loggingEx) {
+            log.warn("Could not record LoyaltyFraudSuspected event for order {}: {}", order.getId(),
+                    loggingEx.getMessage());
         }
     }
 
@@ -639,9 +846,25 @@ public class PaymentServiceImpl implements PaymentService {
         Payment payment = paymentRepository.findById(paymentId)
                 .orElseThrow(() -> new AppException(ErrorCode.PAYMENT_NOT_FOUND));
 
+        if (payment.getStatus() == PaymentStatus.REFUNDED || payment.getStatus() == PaymentStatus.FAILED) {
+            throw new AppException(ErrorCode.PAYMENT_NOT_REFUNDABLE,
+                    "Giao dịch này đã hoàn tiền toàn bộ hoặc không ở trạng thái hợp lệ để hoàn trả.");
+        }
+
         Orders order = payment.getOrder();
 
-        BigDecimal refundAmount = BigDecimal.ZERO;
+        BigDecimal grossOrderTotal = order.getOrderDetails().stream()
+                .map(d -> {
+                    BigDecimal unitPrice = d.getPrice() != null ? d.getPrice()
+                            : (d.getProduct() != null && d.getProduct().getPrice() != null
+                                    ? d.getProduct().getPrice()
+                                    : BigDecimal.ZERO);
+                    int qty = d.getQuantity() != null ? d.getQuantity() : 0;
+                    return unitPrice.multiply(BigDecimal.valueOf(qty));
+                })
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        BigDecimal grossRefundAmount = BigDecimal.ZERO;
 
         for (RefundItemRequest itemReq : request.getItems()) {
 
@@ -650,9 +873,8 @@ public class PaymentServiceImpl implements PaymentService {
                     .findFirst()
                     .orElseThrow(() -> new AppException(ErrorCode.PRODUCT_NOT_FOUND));
 
-            // validate số lượng refund còn lại
-            int alreadyRefunded = detail.getRefundedQuantity();
-            int remainingRefundable = detail.getQuantity() - alreadyRefunded;
+            int alreadyRefundedQty = detail.getRefundedQuantity();
+            int remainingRefundable = detail.getQuantity() - alreadyRefundedQty;
 
             if (itemReq.getQuantity() <= 0 || itemReq.getQuantity() > remainingRefundable) {
                 throw new AppException(ErrorCode.INVALID_REFUND_AMOUNT,
@@ -660,52 +882,112 @@ public class PaymentServiceImpl implements PaymentService {
                                 + remainingRefundable + ")");
             }
 
-            // cập nhật số lượng đã hoàn trên chi tiết đơn
-            detail.setRefundedQuantity(alreadyRefunded + itemReq.getQuantity());
+            detail.setRefundedQuantity(alreadyRefundedQty + itemReq.getQuantity());
 
-            // 💰 tính tiền refund
-            BigDecimal itemRefund = detail.getProduct().getPrice()
-                    .multiply(BigDecimal.valueOf(itemReq.getQuantity()));
+            BigDecimal snapshotUnitPrice = detail.getPrice() != null
+                    ? detail.getPrice()
+                    : detail.getProduct().getPrice();
+            BigDecimal itemRefund = snapshotUnitPrice.multiply(BigDecimal.valueOf(itemReq.getQuantity()));
+            grossRefundAmount = grossRefundAmount.add(itemRefund);
 
-            refundAmount = refundAmount.add(itemRefund);
-
-            // 📦 trả lại stock an toàn và ghi nhận StockMovement
+            // Trả lại stock an toàn và ghi nhận StockMovement (hỗ trợ món chế biến hoàn nguyên liệu)
             Product product = productRepository.findByIdWithLock(detail.getProduct().getId())
                     .orElse(detail.getProduct());
-            int beforeStock = product.getStock();
-            product.addStock(itemReq.getQuantity());
-            productRepository.save(product);
+            List<ProductRecipe> productRecipes = (productRecipeRepository != null
+                    && product.getProductType() == ProductType.PREPARED)
+                    ? productRecipeRepository.findByProduct_Id(product.getId())
+                    : List.of();
 
-            if (stockMovementRepository != null) {
-                StockMovement movement = StockMovement.builder()
-                        .product(product)
-                        .movementType("REFUND")
-                        .referenceId(payment.getId())
-                        .quantityBefore(beforeStock)
-                        .quantityChange(+itemReq.getQuantity())
-                        .quantityAfter(product.getStock())
-                        .note("Hoàn trả món POS - Đơn " + order.getOrderCode())
-                        .build();
-                stockMovementRepository.save(movement);
-            }
+            if (!productRecipes.isEmpty()) {
+                Map<String, BigDecimal> ingRestoreQty = new java.util.TreeMap<>();
+                for (ProductRecipe r : productRecipes) {
+                    if (r.getIngredient() == null || r.getIngredient().getId() == null) continue;
+                    ingRestoreQty.merge(
+                            r.getIngredient().getId(),
+                            r.getQuantityRequired().multiply(BigDecimal.valueOf(itemReq.getQuantity())),
+                            BigDecimal::add);
+                }
+                List<String> sortedIngIds = new ArrayList<>(ingRestoreQty.keySet());
+                Map<String, Product> lockedIngredients = new java.util.HashMap<>();
+                if (!sortedIngIds.isEmpty()) {
+                    productRepository.findAllByIdWithLock(sortedIngIds)
+                            .forEach(ing -> lockedIngredients.put(ing.getId(), ing));
+                }
+                for (Map.Entry<String, BigDecimal> ingEntry : ingRestoreQty.entrySet()) {
+                    Product ing = lockedIngredients.get(ingEntry.getKey());
+                    if (ing == null) continue;
+                    int beforeIngStock = ing.getStock();
+                    int wholeRestored = ing.restoreIngredientRecipeQuantity(ingEntry.getValue());
+                    productRepository.save(ing);
 
-            if (outboxPublisher != null) {
-                Map<String, Object> invPayload = new java.util.LinkedHashMap<>();
-                invPayload.put("productId", product.getId());
-                invPayload.put("productCode", product.getProductCode());
-                invPayload.put("productName", product.getName());
-                invPayload.put("movementType", "REFUND");
-                invPayload.put("beforeStock", beforeStock);
-                invPayload.put("quantityChange", itemReq.getQuantity());
-                invPayload.put("afterStock", product.getStock());
-                invPayload.put("referenceId", payment.getId());
-                outboxPublisher.publishInCurrentTransaction(
-                        "INVENTORY",
-                        product.getId(),
-                        PosEventType.INVENTORY_UPDATED,
-                        "product:" + product.getId(),
-                        order.getOrderCode(),
-                        invPayload);
+                    if (wholeRestored > 0) {
+                        if (stockMovementRepository != null) {
+                            stockMovementRepository.save(StockMovement.builder()
+                                    .product(ing)
+                                    .movementType("RECIPE_REFUND")
+                                    .referenceId(payment.getId())
+                                    .quantityBefore(beforeIngStock)
+                                    .quantityChange(+wholeRestored)
+                                    .quantityAfter(ing.getStock())
+                                    .note("Hoàn nguyên liệu pha chế POS - Đơn " + order.getOrderCode())
+                                    .build());
+                        }
+                        if (outboxPublisher != null) {
+                            Map<String, Object> invPayload = new java.util.LinkedHashMap<>();
+                            invPayload.put("productId", ing.getId());
+                            invPayload.put("productCode", ing.getProductCode());
+                            invPayload.put("productName", ing.getName());
+                            invPayload.put("movementType", "RECIPE_REFUND");
+                            invPayload.put("beforeStock", beforeIngStock);
+                            invPayload.put("quantityChange", wholeRestored);
+                            invPayload.put("afterStock", ing.getStock());
+                            invPayload.put("referenceId", payment.getId());
+                            outboxPublisher.publishInCurrentTransaction(
+                                    "INVENTORY",
+                                    ing.getId(),
+                                    PosEventType.INVENTORY_UPDATED,
+                                    "product:" + ing.getId(),
+                                    order.getOrderCode(),
+                                    invPayload);
+                        }
+                    }
+                }
+            } else {
+                int beforeStock = product.getStock();
+                product.addStock(itemReq.getQuantity());
+                productRepository.save(product);
+
+                if (stockMovementRepository != null) {
+                    StockMovement movement = StockMovement.builder()
+                            .product(product)
+                            .movementType("REFUND")
+                            .referenceId(payment.getId())
+                            .quantityBefore(beforeStock)
+                            .quantityChange(+itemReq.getQuantity())
+                            .quantityAfter(product.getStock())
+                            .note("Hoàn trả món POS - Đơn " + order.getOrderCode())
+                            .build();
+                    stockMovementRepository.save(movement);
+                }
+
+                if (outboxPublisher != null) {
+                    Map<String, Object> invPayload = new java.util.LinkedHashMap<>();
+                    invPayload.put("productId", product.getId());
+                    invPayload.put("productCode", product.getProductCode());
+                    invPayload.put("productName", product.getName());
+                    invPayload.put("movementType", "REFUND");
+                    invPayload.put("beforeStock", beforeStock);
+                    invPayload.put("quantityChange", itemReq.getQuantity());
+                    invPayload.put("afterStock", product.getStock());
+                    invPayload.put("referenceId", payment.getId());
+                    outboxPublisher.publishInCurrentTransaction(
+                            "INVENTORY",
+                            product.getId(),
+                            PosEventType.INVENTORY_UPDATED,
+                            "product:" + product.getId(),
+                            order.getOrderCode(),
+                            invPayload);
+                }
             }
             if (businessMetrics != null) {
                 businessMetrics.recordInventoryAdjustment("REFUND", itemReq.getQuantity());
@@ -714,16 +996,30 @@ public class PaymentServiceImpl implements PaymentService {
 
         orderRepository.save(order);
 
-        // ❌ check không vượt quá tiền thanh toán
-        BigDecimal totalRefunded = payment.getTotalRefunded() == null
-                ? refundAmount
-                : payment.getTotalRefunded().add(refundAmount);
+        BigDecimal alreadyTotalRefunded = payment.getTotalRefunded() != null ? payment.getTotalRefunded() : BigDecimal.ZERO;
+        BigDecimal paidAmount = payment.getAmount() != null ? payment.getAmount() : BigDecimal.ZERO;
+        BigDecimal remainingRefundableMoney = paidAmount.subtract(alreadyTotalRefunded).max(BigDecimal.ZERO);
 
-        if (totalRefunded.compareTo(payment.getAmount()) > 0) {
+        boolean allItemsFullyRefunded = order.getOrderDetails().stream()
+                .allMatch(d -> d.getRefundedQuantity() >= (d.getQuantity() != null ? d.getQuantity() : 0));
+
+        // Prorate net refund proportionally when voucher / loyalty point discount was applied
+        BigDecimal refundAmount;
+        if (allItemsFullyRefunded) {
+            refundAmount = remainingRefundableMoney;
+        } else if (grossOrderTotal.compareTo(BigDecimal.ZERO) > 0 && paidAmount.compareTo(grossOrderTotal) != 0) {
+            refundAmount = grossRefundAmount.multiply(paidAmount)
+                    .divide(grossOrderTotal, 0, RoundingMode.HALF_UP)
+                    .min(remainingRefundableMoney);
+        } else {
+            refundAmount = grossRefundAmount.min(remainingRefundableMoney);
+        }
+
+        BigDecimal totalRefunded = alreadyTotalRefunded.add(refundAmount);
+        if (totalRefunded.compareTo(paidAmount) > 0) {
             throw new AppException(ErrorCode.INVALID_REFUND_AMOUNT);
         }
 
-        // 🧾 lưu lịch sử
         List<RefundRecord> history = new ArrayList<>();
         if (payment.getRefundHistoryJson() != null) {
             try {
@@ -744,14 +1040,63 @@ public class PaymentServiceImpl implements PaymentService {
         payment.setTotalRefunded(totalRefunded);
         payment.setRefundHistoryJson(writeAsJson(history));
 
-        // ✅ nếu refund full
-        if (totalRefunded.compareTo(payment.getAmount()) == 0) {
+        if (allItemsFullyRefunded || totalRefunded.compareTo(paidAmount) >= 0) {
             payment.setStatus(PaymentStatus.REFUNDED);
         } else {
             payment.setStatus(PaymentStatus.PARTIALLY_REFUNDED);
         }
 
-        paymentRepository.save(payment);
+        payment = paymentRepository.save(payment);
+        final String savedPaymentId = payment.getId();
+
+        // Claw back loyalty points proportional to the refunded share so points cannot be farmed via refunds
+        if (payment.getUser() != null && payment.getEarnedPoints() != null && payment.getEarnedPoints() > 0
+                && paidAmount.compareTo(BigDecimal.ZERO) > 0 && refundAmount.compareTo(BigDecimal.ZERO) > 0) {
+            int earned = payment.getEarnedPoints();
+            int targetCumulativeRevoked = (allItemsFullyRefunded || totalRefunded.compareTo(paidAmount) >= 0)
+                    ? earned
+                    : BigDecimal.valueOf(earned).multiply(totalRefunded)
+                            .divide(paidAmount, 0, RoundingMode.DOWN)
+                            .intValue();
+            int previouslyRevoked = 0;
+            if (loyaltyTransactionRepository != null && savedPaymentId != null) {
+                // Count prior REFUND clawbacks linked to this payment
+                CustomerProfile existingCp = payment.getUser().getCustomerProfile();
+                if (existingCp != null && existingCp.getId() != null) {
+                    previouslyRevoked = loyaltyTransactionRepository
+                            .findByCustomerProfile_IdOrderByCreatedAtDesc(existingCp.getId(), PageRequest.of(0, 50))
+                            .getContent().stream()
+                            .filter(tx -> "REFUND".equals(tx.getTransactionType())
+                                    && savedPaymentId.equals(tx.getReferenceId()))
+                            .mapToInt(tx -> Math.abs(tx.getPointsChange()))
+                            .sum();
+                }
+            }
+            int deltaRevoke = Math.max(0, targetCumulativeRevoked - previouslyRevoked);
+            CustomerProfile cp = payment.getUser().getCustomerProfile();
+            if (deltaRevoke > 0 && cp != null && cp.getId() != null) {
+                CustomerProfile lockedCp = customerProfileRepository.findByIdWithLock(cp.getId()).orElse(cp);
+                int actualDeducted = Math.min(deltaRevoke, Math.max(0, lockedCp.getLoyaltyPoints()));
+                if (actualDeducted > 0) {
+                    int newBalance = lockedCp.getLoyaltyPoints() - actualDeducted;
+                    lockedCp.setLoyaltyPoints(newBalance);
+                    lockedCp.setMembershipLevel(resolveMembershipTierAfterAdjustment(newBalance));
+                    customerProfileRepository.save(lockedCp);
+
+                    if (loyaltyTransactionRepository != null) {
+                        loyaltyTransactionRepository.save(LoyaltyTransaction.builder()
+                                .customerProfile(lockedCp)
+                                .referenceId(payment.getId())
+                                .transactionType("REFUND")
+                                .pointsChange(-actualDeducted)
+                                .balanceAfter(newBalance)
+                                .idempotencyKey("REFUND-" + payment.getId() + "-" + history.size())
+                                .note("Thu hồi điểm tích lũy do hoàn trả đơn " + order.getOrderCode())
+                                .build());
+                    }
+                }
+            }
+        }
 
         if (cacheInvalidationService != null) {
             cacheInvalidationService.evictAfterSaleOrRefund();
@@ -888,11 +1233,166 @@ public class PaymentServiceImpl implements PaymentService {
                 .build();
     }
 
+    @Override
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @Transactional
+    public CustomerHistoryResponse adjustLoyaltyPoints(String userId, LoyaltyAdjustmentRequest request) {
+        if (request == null || request.getPointsChange() == null || request.getPointsChange() == 0) {
+            throw new AppException(ErrorCode.LOYALTY_ADJUSTMENT_INVALID);
+        }
+
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+
+        CustomerProfile profile = user.getCustomerProfile();
+        if (profile == null) {
+            if (request.getPointsChange() < 0) {
+                throw new AppException(ErrorCode.LOYALTY_ADJUSTMENT_INVALID,
+                        "Tài khoản hiện có 0 điểm, không thể thu hồi thêm.");
+            }
+            profile = ensureCustomerProfileForUser(user);
+        }
+
+        CustomerProfile lockedProfile = profile.getId() != null
+                ? customerProfileRepository.findByIdWithLock(profile.getId()).orElse(profile)
+                : profile;
+
+        int beforePoints = lockedProfile.getLoyaltyPoints();
+        int delta = request.getPointsChange();
+        int afterPoints = beforePoints + delta;
+        if (afterPoints < 0) {
+            throw new AppException(ErrorCode.LOYALTY_ADJUSTMENT_INVALID,
+                    "Số điểm thu hồi vượt quá số dư hiện tại (" + beforePoints + " điểm).");
+        }
+
+        lockedProfile.setLoyaltyPoints(afterPoints);
+        lockedProfile.setMembershipLevel(resolveMembershipTierAfterAdjustment(afterPoints));
+        lockedProfile = customerProfileRepository.save(lockedProfile);
+        user.setCustomerProfile(lockedProfile);
+
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        String actorUsername = (auth != null && auth.isAuthenticated() && auth.getName() != null)
+                ? auth.getName()
+                : "SYSTEM";
+        String cleanReason = request.getReason() != null ? request.getReason().trim() : "";
+        String fullNote = actorUsername + ": " + cleanReason;
+        if (fullNote.length() > 255) {
+            fullNote = fullNote.substring(0, 255);
+        }
+
+        LoyaltyTransaction adjustTx = LoyaltyTransaction.builder()
+                .customerProfile(lockedProfile)
+                .referenceId(actorUsername)
+                .transactionType("ADJUSTMENT")
+                .pointsChange(delta)
+                .balanceAfter(afterPoints)
+                .idempotencyKey("ADJ-" + java.util.UUID.randomUUID())
+                .note(fullNote)
+                .build();
+        loyaltyTransactionRepository.save(adjustTx);
+
+        if (outboxPublisher != null) {
+            Map<String, Object> adjPayload = new java.util.LinkedHashMap<>();
+            adjPayload.put("actor", actorUsername);
+            adjPayload.put("userId", user.getId());
+            adjPayload.put("customerName", user.getFullName());
+            adjPayload.put("userPhone", user.getPhone());
+            adjPayload.put("customerProfileId", lockedProfile.getId());
+            adjPayload.put("pointsBefore", beforePoints);
+            adjPayload.put("pointsChange", delta);
+            adjPayload.put("balanceAfter", afterPoints);
+            adjPayload.put("reason", cleanReason);
+            outboxPublisher.publishInCurrentTransaction(
+                    "LOYALTY",
+                    lockedProfile.getId() != null ? lockedProfile.getId() : user.getId(),
+                    PosEventType.LOYALTY_POINTS_ADJUSTED,
+                    "user:" + user.getId(),
+                    lockedProfile.getId() != null ? lockedProfile.getId() : user.getId(),
+                    adjPayload);
+        }
+
+        if (cacheInvalidationService != null) {
+            cacheInvalidationService.evictAfterSaleOrRefund();
+        }
+
+        return getCustomerHistoryStats(userId);
+    }
+
+    @Override
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE') or hasRole('CUSTOMER')")
+    public Page<LoyaltyTransactionResponse> getLoyaltyTransactions(String userId, int page, int size) {
+        validateCustomerAccess(userId);
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+
+        if (user.getCustomerProfile() == null || user.getCustomerProfile().getId() == null) {
+            return Page.empty();
+        }
+
+        Pageable pageable = PageRequest.of(Math.max(0, page - 1), Math.max(1, size));
+        return loyaltyTransactionRepository
+                .findByCustomerProfile_IdOrderByCreatedAtDesc(user.getCustomerProfile().getId(), pageable)
+                .map(tx -> LoyaltyTransactionResponse.builder()
+                        .id(tx.getId())
+                        .transactionType(tx.getTransactionType())
+                        .pointsChange(tx.getPointsChange())
+                        .balanceAfter(tx.getBalanceAfter())
+                        .referenceId(tx.getReferenceId())
+                        .note(tx.getNote())
+                        .createdAt(tx.getCreatedAt())
+                        .build());
+    }
+
+    private String resolveMembershipTierAfterAdjustment(int points) {
+        if (points >= 2000) return "PLATINUM";
+        if (points >= 500) return "GOLD";
+        if (points >= 100) return "SILVER";
+        if (points > 0) return "MEMBER";
+        return "NONE";
+    }
+
     private String normalizeTerminalFilter(String terminalId) {
         if (terminalId == null || terminalId.isBlank() || "ALL".equalsIgnoreCase(terminalId.trim())) {
             return null;
         }
         return terminalId.trim().toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private CustomerProfile ensureCustomerProfileForUser(User user) {
+        if (user == null) {
+            return null;
+        }
+        CustomerProfile profile = user.getCustomerProfile();
+        if (profile == null) {
+            profile = CustomerProfile.builder()
+                    .user(user)
+                    .loyaltyPoints(0)
+                    .membershipLevel("NONE")
+                    .build();
+            profile = customerProfileRepository.save(profile);
+            user.setCustomerProfile(profile);
+        }
+        ensureCustomerRole(user);
+        return profile;
+    }
+
+    private void ensureCustomerRole(User user) {
+        boolean alreadyCustomer = user.getRoles() != null && user.getRoles().stream()
+                .anyMatch(r -> r.getName() != null && (
+                        "CUSTOMER".equalsIgnoreCase(r.getName())
+                                || "ROLE_CUSTOMER".equalsIgnoreCase(r.getName())
+                ));
+        if (alreadyCustomer || roleRepository == null) {
+            return;
+        }
+        roleRepository.findByName("CUSTOMER").ifPresent(customerRole -> {
+            Set<Role> updatedRoles = user.getRoles() != null
+                    ? new HashSet<>(user.getRoles())
+                    : new HashSet<>();
+            updatedRoles.add(customerRole);
+            user.setRoles(updatedRoles);
+            userRepository.save(user);
+        });
     }
 
     private String generateTransactionId() {

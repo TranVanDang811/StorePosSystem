@@ -180,5 +180,25 @@ class AuthenticationServiceTest {
         AppException ex = assertThrows(AppException.class, () -> authenticationService.authenticate(request));
         assertEquals(ErrorCode.UNAUTHENTICATED, ex.getErrorCode());
     }
+
+    @Test
+    @DisplayName("Security Test: Refresh Token cũ bị từ chối sau khi người dùng đổi mật khẩu")
+    void refreshToken_AfterPasswordChange_ThrowsUnauthenticated() {
+        when(userRepository.findByUsername("cashier01")).thenReturn(Optional.of(testUser));
+
+        AuthenticationResponse authResponse = authenticationService.authenticate(
+                AuthenticationRequest.builder().username("cashier01").password(rawPassword).build()
+        );
+
+        // Giả lập mật khẩu được đổi sau thời điểm phát hành Refresh Token
+        testUser.setPasswordChangedAt(java.time.LocalDateTime.now().plusMinutes(5));
+
+        RefreshRequest refreshRequest = RefreshRequest.builder()
+                .token(authResponse.getRefreshToken())
+                .build();
+
+        AppException ex = assertThrows(AppException.class, () -> authenticationService.refreshToken(refreshRequest));
+        assertEquals(ErrorCode.UNAUTHENTICATED, ex.getErrorCode());
+    }
 }
 

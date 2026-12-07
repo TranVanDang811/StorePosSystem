@@ -27,13 +27,17 @@ import java.util.Arrays;
 public class SecurityConfig {
     // Truy cập không cần security
     private static final String[] PUBLIC_POST_ENDPOINTS = {
-            "/auth/token", "/auth/introspect", "/auth/logout", "/auth/refresh"
+            "/auth/token", "/auth/introspect", "/auth/logout", "/auth/refresh",
+            "/payments/webhook", "/payments/webhook/vietqr", "/payments/webhook/vnpay", "/payments/webhook/momo"
     };
 
     private static final String[] PUBLIC_GET_ENDPOINTS = {
             "/actuator/health", "/actuator/info",
-            "/swagger-ui/**", "/v3/api-docs/**", "/swagger-ui.html",
             "/ws/pos/**"
+    };
+
+    private static final String[] SWAGGER_ENDPOINTS = {
+            "/swagger-ui/**", "/v3/api-docs/**", "/swagger-ui.html"
     };
 
     private final CustomJwtDecoder customJwtDecoder;
@@ -43,6 +47,9 @@ public class SecurityConfig {
 
     @Value("${app.cors.allowed-origins:http://localhost:5173,http://localhost:3000}")
     private String allowedOrigins;
+
+    @Value("${springdoc.swagger-ui.enabled:false}")
+    private boolean swaggerEnabled;
 
     public SecurityConfig(CustomJwtDecoder customJwtDecoder,
             JwtAuthenticationEntryPoint jwtAuthenticationEntryPoint,
@@ -81,7 +88,11 @@ public class SecurityConfig {
                     // Cho phép public endpoints
                     request.requestMatchers(HttpMethod.POST, PUBLIC_POST_ENDPOINTS).permitAll();
                     request.requestMatchers(HttpMethod.GET, PUBLIC_GET_ENDPOINTS).permitAll();
-                    request.requestMatchers(HttpMethod.GET, "/actuator/prometheus").hasAuthority("ROLE_ADMIN");
+                    if (swaggerEnabled) {
+                        request.requestMatchers(HttpMethod.GET, SWAGGER_ENDPOINTS).permitAll();
+                    }
+                    request.requestMatchers("/actuator/prometheus", "/actuator/metrics/**", "/actuator/caches/**")
+                            .hasAuthority("ROLE_ADMIN");
 
                     // Các API khác cần login
                     request.anyRequest().authenticated();

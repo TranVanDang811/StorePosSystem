@@ -17,6 +17,7 @@ import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.stereotype.Component;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.List;
 import javax.crypto.spec.SecretKeySpec;
@@ -48,11 +49,14 @@ public class CustomJwtDecoder implements JwtDecoder {
         JwtValidationCacheService validationCache =
                 jwtValidationCacheServiceProvider != null ? jwtValidationCacheServiceProvider.getIfAvailable() : null;
 
-        // 2. Fast revocation lookup by JTI (Redis short-TTL cache with MySQL fallback)
+        // 2. Require non-blank JTI & fast revocation lookup (Redis short-TTL cache with MySQL fallback)
         String jti = jwt.getId();
+        if (jti == null || jti.isBlank()) {
+            throw new JwtException("Token is missing mandatory JWT ID (jti)");
+        }
         boolean revoked = validationCache != null
                 ? validationCache.isTokenRevoked(jti, invalidatedTokenRepository)
-                : (jti != null && invalidatedTokenRepository.existsById(jti));
+                : invalidatedTokenRepository.existsById(jti);
         if (revoked) {
             logger.warn("Received revoked JWT token with jti: {}", jti);
             throw new JwtException("Token has been revoked");
@@ -108,7 +112,7 @@ public class CustomJwtDecoder implements JwtDecoder {
         if (signerKey == null || signerKey.isBlank()) {
             throw new IllegalStateException("JWT signerKey is missing or empty");
         }
-        SecretKeySpec secretKeySpec = new SecretKeySpec(signerKey.getBytes(), "HmacSHA512");
+        SecretKeySpec secretKeySpec = new SecretKeySpec(signerKey.getBytes(StandardCharsets.UTF_8), "HmacSHA512");
         nimbusJwtDecoder = NimbusJwtDecoder.withSecretKey(secretKeySpec)
                 .macAlgorithm(MacAlgorithm.HS512)
                 .build();

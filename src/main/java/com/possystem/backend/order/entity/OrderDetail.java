@@ -38,4 +38,7 @@ public class OrderDetail {
 
     @Column(nullable = false)
     BigDecimal totalPrice;  // Tổng tiền cho sản phẩm (productPrice * quantity)
+
+    @Column(length = 255)
+    String note;
 }

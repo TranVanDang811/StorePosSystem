@@ -25,8 +25,11 @@ public interface DiscountRepository extends JpaRepository<Discount, String> {
 
     @Query("""
     SELECT d FROM Discount d
-    WHERE d.startDate <= :now
+    WHERE d.active = true
+      AND d.startDate <= :now
       AND d.endDate >= :now
+      AND (d.usageLimit = 0 OR d.usedCount < d.usageLimit)
+    ORDER BY d.endDate ASC
 """)
     List<Discount> findActiveDiscounts(LocalDateTime now);
 }

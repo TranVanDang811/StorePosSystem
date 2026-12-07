@@ -28,6 +28,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.text.ParseException;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -168,28 +169,38 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
     // Xác minh JWT
     private SignedJWT verifyToken(String token, boolean isRefresh) throws JOSEException, ParseException {
-        JWSVerifier verifier = new MACVerifier(signerKey.getBytes());
+        JWSVerifier verifier = new MACVerifier(signerKey.getBytes(StandardCharsets.UTF_8));
         SignedJWT signedJWT = SignedJWT.parse(token);
+        JWTClaimsSet claims = signedJWT.getJWTClaimsSet();
 
-        Date expiryTime = (isRefresh)
-                ? new Date(signedJWT
-                        .getJWTClaimsSet()
-                        .getIssueTime()
-                        .toInstant()
-                        .plus(refreshableDuration, ChronoUnit.SECONDS)
-                        .toEpochMilli())
-                : signedJWT.getJWTClaimsSet().getExpirationTime();
+        Date expiryTime;
+        if (isRefresh) {
+            Date issueTime = claims.getIssueTime();
+            if (issueTime == null) {
+                throw new AppException(ErrorCode.UNAUTHENTICATED, "Token thiếu thông tin thời gian phát hành");
+            }
+            expiryTime = new Date(issueTime.toInstant().plus(refreshableDuration, ChronoUnit.SECONDS).toEpochMilli());
+        } else {
+            expiryTime = claims.getExpirationTime();
+        }
 
         var verified = signedJWT.verify(verifier);
-        if (!(verified && expiryTime.after(new Date())))
+        if (!(verified && expiryTime != null && expiryTime.after(new Date())))
             throw new AppException(ErrorCode.UNAUTHENTICATED, "Phiên đăng nhập đã hết hạn hoặc token không hợp lệ");
 
-        if (invalidatedTokenRepository.existsById(signedJWT.getJWTClaimsSet().getJWTID())) {
+        String jti = claims.getJWTID();
+        if (jti == null || jti.isBlank()) {
+            throw new AppException(ErrorCode.UNAUTHENTICATED, "Token thiếu định danh hợp lệ (jti)");
+        }
+        boolean revoked = jwtValidationCacheService != null
+                ? jwtValidationCacheService.isTokenRevoked(jti, invalidatedTokenRepository)
+                : invalidatedTokenRepository.existsById(jti);
+        if (revoked) {
             throw new AppException(ErrorCode.UNAUTHENTICATED, "Phiên đăng nhập đã bị đăng xuất hoặc vô hiệu hóa");
         }
 
         // Validate token_type claim
-        Object tokenTypeObj = signedJWT.getJWTClaimsSet().getClaim("token_type");
+        Object tokenTypeObj = claims.getClaim("token_type");
         if (tokenTypeObj != null) {
             String tokenType = tokenTypeObj.toString();
             if (isRefresh && !"REFRESH".equalsIgnoreCase(tokenType)) {
@@ -210,14 +221,6 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
         var jit = signedJWT.getJWTClaimsSet().getJWTID();
         var expiryTime = signedJWT.getJWTClaimsSet().getExpirationTime();
-
-        InvalidatedToken invalidatedToken = InvalidatedToken.builder().id(jit).expiryTime(expiryTime).build();
-
-        invalidatedTokenRepository.save(invalidatedToken);
-        if (jwtValidationCacheService != null) {
-            jwtValidationCacheService.markTokenRevoked(jit, expiryTime);
-        }
-
         var username = signedJWT.getJWTClaimsSet().getSubject();
 
         var user = userRepository.findByUsername(username)
@@ -226,6 +229,23 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         if (user.getStatus() != null && user.getStatus() != UserStatus.ACTIVE) {
             log.warn("Refresh token attempt for deactivated user: {}", username);
             throw new AppException(ErrorCode.UNAUTHENTICATED, "Tài khoản của bạn đã bị vô hiệu hóa hoặc ngừng hoạt động");
+        }
+
+        if (user.getPasswordChangedAt() != null) {
+            long userPwdTs = user.getPasswordChangedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+            Object pwdTsObj = signedJWT.getJWTClaimsSet().getClaim("pwd_ts");
+            long tokenPwdTs = (pwdTsObj instanceof Number number) ? number.longValue() : 0L;
+            if (tokenPwdTs < (userPwdTs - 1000)) {
+                log.warn("Refresh rejected: token invalidated due to password change for user {}", username);
+                throw new AppException(ErrorCode.UNAUTHENTICATED, "Phiên đăng nhập đã hết hiệu lực do tài khoản vừa đổi mật khẩu");
+            }
+        }
+
+        InvalidatedToken invalidatedToken = InvalidatedToken.builder().id(jit).expiryTime(expiryTime).build();
+
+        invalidatedTokenRepository.save(invalidatedToken);
+        if (jwtValidationCacheService != null) {
+            jwtValidationCacheService.markTokenRevoked(jit, expiryTime);
         }
 
         var token = generateToken(user);
@@ -257,7 +277,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         JWSObject jwsObject = new JWSObject(header, payload);
 
         try {
-            jwsObject.sign(new MACSigner(signerKey.getBytes()));
+            jwsObject.sign(new MACSigner(signerKey.getBytes(StandardCharsets.UTF_8)));
             return jwsObject.serialize();
         } catch (JOSEException e) {
             log.error("Cannot create refresh token", e);
@@ -295,7 +315,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         JWSObject jwsObject = new JWSObject(header, payload);
 
         try {
-            jwsObject.sign(new MACSigner(signerKey.getBytes()));
+            jwsObject.sign(new MACSigner(signerKey.getBytes(StandardCharsets.UTF_8)));
             LocalDateTime expiresAt = LocalDateTime.ofInstant(tokenExpiry, ZoneId.systemDefault());
             return new GeneratedToken(jwsObject.serialize(), jti, expiresAt);
         } catch (JOSEException e) {

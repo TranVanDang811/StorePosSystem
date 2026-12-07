@@ -24,6 +24,9 @@ spring:
         shutdown-timeout: 50ms
 
 app:
+  webhook:
+    verify-signature: true
+    secret: "test-webhook-hmac-secret-key-2026"
   cache:
     enabled: ${CACHE_ENABLED:true}
     circuit-breaker-cooldown-ms: 5000

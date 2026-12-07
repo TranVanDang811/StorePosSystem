@@ -18,6 +18,7 @@ public class ImportOrderSummaryResponse {
     // Pending scope KPIs
     long totalPending;
     long draftCount;
+    long autoDraftCount;
     long receivingCount;
     long partiallyImportedCount;
     long overdueCount;

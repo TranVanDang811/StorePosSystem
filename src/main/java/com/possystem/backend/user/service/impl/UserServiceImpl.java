@@ -17,6 +17,7 @@ import com.possystem.backend.user.entity.CustomerProfile;
 import com.possystem.backend.user.entity.User;
 import com.possystem.backend.user.repository.UserRepository;
 import com.possystem.backend.user.service.UserService;
+import com.possystem.backend.user.util.UserLookupHelper;
 import java.time.LocalDateTime;
 import org.springframework.transaction.annotation.Transactional;
 import lombok.AccessLevel;
@@ -80,6 +81,9 @@ public class UserServiceImpl implements UserService {
 
         User user = userMapper.toUser(request);
 
+        String cleanPhone = normalizeAndValidateUniquePhone(user.getPhone(), null);
+        user.setPhone(cleanPhone);
+
         Role role = roleRepository.findByName(request.getRoles())
                 .orElseThrow(() -> new AppException(ErrorCode.ROLE_NOT_FOUND));
         user.setRoles(Set.of(role));
@@ -104,9 +108,6 @@ public class UserServiceImpl implements UserService {
 
             if (user.getEmail() != null && user.getEmail().isBlank()) {
                 user.setEmail(null);
-            }
-            if (user.getPhone() != null && user.getPhone().isBlank()) {
-                user.setPhone(null);
             }
 
             if (user.getCustomerProfile() != null) {
@@ -293,6 +294,11 @@ public class UserServiceImpl implements UserService {
 
         userMapper.updateUser(user, request);
 
+        if (user.getEmail() != null && user.getEmail().isBlank()) {
+            user.setEmail(null);
+        }
+        user.setPhone(normalizeAndValidateUniquePhone(user.getPhone(), user.getId()));
+
         // Cập nhật thông tin profile
         if (user.getCustomerProfile() != null && request.getCustomerProfile() != null) {
             customerProfileMapper.updateCustomerProfileFromDto(request.getCustomerProfile(), user.getCustomerProfile());
@@ -322,10 +328,24 @@ public class UserServiceImpl implements UserService {
     @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
     public UserResponse getCustomerByPhone(String phone) {
 
-        User user = userRepository.findByPhone(phone)
+        User user = UserLookupHelper.findBestByPhone(userRepository, phone)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
         return userMapper.toUserResponse(user);
+    }
+
+    private String normalizeAndValidateUniquePhone(String rawPhone, String excludeUserId) {
+        if (rawPhone == null || rawPhone.isBlank()) {
+            return null;
+        }
+        String cleanPhone = rawPhone.trim();
+        boolean exists = (excludeUserId == null || excludeUserId.isBlank())
+                ? (userRepository.existsByPhone(cleanPhone) || !userRepository.findAllByPhone(cleanPhone).isEmpty())
+                : userRepository.existsByPhoneAndIdNot(cleanPhone, excludeUserId);
+        if (exists) {
+            throw new AppException(ErrorCode.PHONE_ALREADY_EXISTS);
+        }
+        return cleanPhone;
     }
 
     @Override

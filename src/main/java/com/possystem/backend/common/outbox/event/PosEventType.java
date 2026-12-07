@@ -16,6 +16,9 @@ public final class PosEventType {
     public static final String INVENTORY_UPDATED = "InventoryUpdated";
     public static final String VOUCHER_REDEEMED = "VoucherRedeemed";
     public static final String LOYALTY_POINTS_EARNED = "LoyaltyPointsEarned";
+    public static final String SELF_LOYALTY_PURCHASE = "SelfLoyaltyPurchase";
+    public static final String LOYALTY_POINTS_ADJUSTED = "LoyaltyPointsAdjusted";
+    public static final String LOYALTY_FRAUD_SUSPECTED = "LoyaltyFraudSuspected";
     public static final String SHIFT_CLOSED = "ShiftClosed";
 
     // Legacy event aliases preserved for backward compatibility

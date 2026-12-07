@@ -11,8 +11,9 @@ public interface OrderDetailMapper {
     @Mapping(target = "productId", source = "product.id")
     @Mapping(target = "productCode", source = "product.productCode")
     @Mapping(target = "name", source = "product.name")
-    @Mapping(target = "price", source = "product.price")
+    @Mapping(target = "price", expression = "java(orderDetail.getPrice() != null ? orderDetail.getPrice() : (orderDetail.getProduct() != null ? orderDetail.getProduct().getPrice() : null))")
     @Mapping(target = "quantity", source = "quantity")
     @Mapping(target = "totalPrice", source = "totalPrice")
+    @Mapping(target = "note", source = "note")
     OrderDetailResponse toResponse(OrderDetail orderDetail);
 }

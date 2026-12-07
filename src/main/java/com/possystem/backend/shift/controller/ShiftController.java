@@ -7,6 +7,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import com.possystem.backend.common.response.ApiResponse;
 import jakarta.validation.Valid;
@@ -16,6 +17,7 @@ import java.util.List;
 @RestController
 @RequestMapping("/shifts")
 @RequiredArgsConstructor
+@PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE')")
 public class ShiftController {
 
     private final ShiftService shiftService;
@@ -50,6 +52,7 @@ public class ShiftController {
                 .build();
     }
 
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
     @GetMapping("/history")
     public ApiResponse<Page<ShiftClosingReportResponse>> getShiftHistory(@ModelAttribute ShiftHistoryQueryRequest request) {
         return ApiResponse.<Page<ShiftClosingReportResponse>>builder()
@@ -57,6 +60,7 @@ public class ShiftController {
                 .build();
     }
 
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
     @GetMapping("/history/summary")
     public ApiResponse<ShiftHistorySummaryResponse> getShiftHistorySummary(
             @RequestParam(required = false) String terminalId,
@@ -102,6 +106,7 @@ public class ShiftController {
     }
 
     @PostMapping("/terminals/force-unlock")
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
     public ApiResponse<Void> forceUnlockTerminal(@RequestParam String terminalId) {
         posTerminalSessionService.forceUnlockTerminal(terminalId);
         return ApiResponse.<Void>builder().message("Đã mở khóa quầy " + terminalId).build();

@@ -26,6 +26,7 @@ import java.util.Set;
 public class ApplicationInitConfig {
 
     PasswordEncoder passwordEncoder;
+    org.springframework.core.env.Environment environment;
 
     @NonFinal
     @Value("${app.admin.username:admin}")
@@ -76,8 +77,12 @@ public class ApplicationInitConfig {
             if (adminOpt.isEmpty()) {
                 String effectivePassword = adminPassword;
                 if (effectivePassword == null || effectivePassword.isBlank()) {
+                    boolean isProd = java.util.Arrays.asList(environment.getActiveProfiles()).contains("prod");
+                    if (isProd) {
+                        throw new IllegalStateException("ADMIN_PASSWORD environment variable must be configured in production!");
+                    }
                     effectivePassword = "Admin@" + java.util.UUID.randomUUID().toString().substring(0, 8);
-                    log.warn("⚠️ BẢO MẬT: Mật khẩu Admin chưa được thiết lập trong biến môi trường app.admin.password! Đã khởi tạo mật khẩu ngẫu nhiên: {}", effectivePassword);
+                    log.warn("⚠️ BẢO MẬT: app.admin.password chưa được cấu hình (môi trường dev). Đã tạo admin '{}' với mật khẩu tạm ngẫu nhiên; vui lòng đặt ADMIN_PASSWORD trong .env và đổi mật khẩu ngay.", adminUsername);
                 }
                 User user = User.builder()
                         .username(adminUsername)

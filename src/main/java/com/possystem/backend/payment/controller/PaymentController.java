@@ -9,6 +9,8 @@ import com.possystem.backend.payment.dto.RefundRecord;
 import com.possystem.backend.payment.dto.RefundRequest;
 import com.possystem.backend.payment.service.PaymentService;
 import com.possystem.backend.user.dto.CustomerHistoryResponse;
+import com.possystem.backend.user.dto.LoyaltyAdjustmentRequest;
+import com.possystem.backend.user.dto.LoyaltyTransactionResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.AccessLevel;
@@ -135,6 +137,27 @@ public class PaymentController {
         public ApiResponse<CustomerHistoryResponse> getCustomerStats(@PathVariable String userId) {
                 return ApiResponse.<CustomerHistoryResponse>builder()
                                 .result(paymentService.getCustomerHistoryStats(userId))
+                                .build();
+        }
+
+        @Operation(summary = "Adjust or revoke customer loyalty points", description = "Allow ADMIN or MANAGE to adjust or revoke loyalty points with an audit reason.")
+        @PostMapping("/customer/{userId}/loyalty/adjust")
+        public ApiResponse<CustomerHistoryResponse> adjustCustomerLoyaltyPoints(
+                        @PathVariable String userId,
+                        @RequestBody @Valid LoyaltyAdjustmentRequest request) {
+                return ApiResponse.<CustomerHistoryResponse>builder()
+                                .result(paymentService.adjustLoyaltyPoints(userId, request))
+                                .build();
+        }
+
+        @Operation(summary = "Get customer loyalty transaction history", description = "Retrieve paginated loyalty point history (EARN, REDEEM, REFUND, ADJUSTMENT).")
+        @GetMapping("/customer/{userId}/loyalty/transactions")
+        public ApiResponse<Page<LoyaltyTransactionResponse>> getCustomerLoyaltyTransactions(
+                        @PathVariable String userId,
+                        @RequestParam(defaultValue = "1") int page,
+                        @RequestParam(defaultValue = "10") int size) {
+                return ApiResponse.<Page<LoyaltyTransactionResponse>>builder()
+                                .result(paymentService.getLoyaltyTransactions(userId, page, size))
                                 .build();
         }
 }

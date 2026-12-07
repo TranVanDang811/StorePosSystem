@@ -66,6 +66,13 @@ public interface UserRepository extends JpaRepository<User, String> {
     @EntityGraph(attributePaths = {"roles", "customerProfile", "employeeProfile"})
     Optional<User> findByPhone(String phone);
 
+    @EntityGraph(attributePaths = {"roles", "customerProfile", "employeeProfile"})
+    List<User> findAllByPhone(String phone);
+
+    boolean existsByPhone(String phone);
+
+    boolean existsByPhoneAndIdNot(String phone, String id);
+
     @EntityGraph(attributePaths = {"customerProfile", "employeeProfile"})
     @Query(value = "SELECT DISTINCT u FROM User u JOIN u.roles r WHERE r.name IN :roleNames", countQuery = "SELECT COUNT(DISTINCT u) FROM User u JOIN u.roles r WHERE r.name IN :roleNames")
     Page<User> findByRoles_NameIn(@Param("roleNames") List<String> roleNames, Pageable pageable);

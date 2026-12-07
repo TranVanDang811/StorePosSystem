@@ -38,6 +38,7 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 @Slf4j
+@Transactional(readOnly = true)
 @FieldDefaults(level = AccessLevel.PRIVATE, makeFinal = true)
 public class DiscountServiceImpl implements DiscountService {
     final DiscountRepository discountRepository;
@@ -59,6 +60,7 @@ public class DiscountServiceImpl implements DiscountService {
 
     // Scheduled task runs as system background job, no SecurityContext
     @Scheduled(cron = "0 0 0 * * *")
+    @Transactional
     public void updateDiscountStatusAutomatically() {
         LocalDateTime now = LocalDateTime.now();
         log.info("-->Checking discount status at {}", now);
@@ -84,6 +86,7 @@ public class DiscountServiceImpl implements DiscountService {
     }
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @Transactional
     public DiscountResponse createDiscount(DiscountRequest request) {
         Discount discount = new Discount();
 
@@ -105,6 +108,7 @@ public class DiscountServiceImpl implements DiscountService {
     }
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @Transactional
     public DiscountResponse updateDiscount(String id, DiscountRequest request) {
         Discount discount = discountRepository.findById(id)
                 .orElseThrow(() -> new AppException(ErrorCode.DISCOUNT_NOT_FOUND_MESSAGE, id));
@@ -122,6 +126,7 @@ public class DiscountServiceImpl implements DiscountService {
     }
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @Transactional
     public void deleteDiscount(String id) {
         if (!discountRepository.existsById(id)) {
             throw new AppException(ErrorCode.DISCOUNT_NOT_FOUND_MESSAGE, id);

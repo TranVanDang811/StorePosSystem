@@ -37,8 +37,7 @@ public class Orders extends AbstractEntity {
     OrderStatus status;  // Trạng thái đơn hàng
 
     @Version
-    @Builder.Default
-    Long version = 0L;
+    Long version;
 
     @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
     @org.hibernate.annotations.BatchSize(size = 50)
