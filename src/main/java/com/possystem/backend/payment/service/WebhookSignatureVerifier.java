@@ -3,8 +3,11 @@ package com.possystem.backend.payment.service;
 import com.possystem.backend.common.exception.AppException;
 import com.possystem.backend.common.exception.ErrorCode;
 import com.possystem.backend.payment.dto.WebhookPaymentPayload;
+import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.Mac;
@@ -23,6 +26,11 @@ import java.util.Locale;
 @Component
 public class WebhookSignatureVerifier {
 
+    private static final String DEV_DEFAULT_SECRET = "dev-pos-webhook-hmac-secret-change-in-prod";
+
+    @Autowired(required = false)
+    private Environment environment;
+
     @Value("${app.webhook.verify-signature:true}")
     private boolean verifySignature = true;
 
@@ -37,6 +45,25 @@ public class WebhookSignatureVerifier {
 
     @Value("${app.webhook.vietqr-secret:}")
     private String vietqrSecret;
+
+    @PostConstruct
+    public void validateProductionSecrets() {
+        boolean isProd = environment != null
+                && java.util.Arrays.asList(environment.getActiveProfiles()).contains("prod");
+        if (!isProd || !verifySignature) {
+            return;
+        }
+        boolean hasValidDefault = defaultSecret != null
+                && !defaultSecret.isBlank()
+                && !DEV_DEFAULT_SECRET.equals(defaultSecret);
+        boolean hasProviderSecret = (vnpaySecret != null && !vnpaySecret.isBlank())
+                || (momoSecret != null && !momoSecret.isBlank())
+                || (vietqrSecret != null && !vietqrSecret.isBlank());
+        if (!hasValidDefault && !hasProviderSecret) {
+            throw new IllegalStateException(
+                    "SECURITY MISCONFIGURATION: WEBHOOK_SECRET (or provider-specific webhook secrets) must be configured in production!");
+        }
+    }
 
     public void verifyOrThrow(String provider, String signatureHeader, WebhookPaymentPayload payload) {
         if (!verifySignature) {
@@ -79,7 +106,8 @@ public class WebhookSignatureVerifier {
         BigDecimal amt = payload != null ? payload.getAmount() : null;
         String safeAmount = amt != null ? amt.stripTrailingZeros().toPlainString() : "";
         String safeTxn = payload != null && payload.getTransactionId() != null ? payload.getTransactionId().trim() : "";
-        return safeProvider + "|" + safeOrderId + "|" + safeAmount + "|" + safeTxn;
+        String safeStatus = payload != null && payload.getStatus() != null ? payload.getStatus().trim().toUpperCase(Locale.ROOT) : "";
+        return safeProvider + "|" + safeOrderId + "|" + safeAmount + "|" + safeTxn + "|" + safeStatus;
     }
 
     public static String computeHmacSha256(String secret, String message) {

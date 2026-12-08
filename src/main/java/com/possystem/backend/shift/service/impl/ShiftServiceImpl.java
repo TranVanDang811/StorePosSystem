@@ -102,8 +102,10 @@ public class ShiftServiceImpl implements ShiftService {
         // 1. Lấy user hiện tại
         User currentUser = userService.getCurrentUser();
 
-        // 2. Lấy ca đang mở theo quầy (nếu client không gửi terminalId thì ưu tiên POS_1 rồi fallback ca đang mở duy nhất)
-        boolean explicitTerminal = request != null && request.getTerminalId() != null && !request.getTerminalId().isBlank();
+        // 2. Lấy ca đang mở theo quầy (nếu client không gửi terminalId thì ưu tiên
+        // POS_1 rồi fallback ca đang mở duy nhất)
+        boolean explicitTerminal = request != null && request.getTerminalId() != null
+                && !request.getTerminalId().isBlank();
         String terminalId = explicitTerminal
                 ? request.getTerminalId().trim().toUpperCase(Locale.ROOT)
                 : "POS_1";
@@ -116,7 +118,8 @@ public class ShiftServiceImpl implements ShiftService {
                         .orElseThrow(() -> new AppException(ErrorCode.NO_OPENED_SHIFT));
         terminalId = shift.getTerminalId() != null ? shift.getTerminalId() : terminalId;
 
-        // Người đang giữ phiên hợp lệ trên quầy, chủ ca hoặc ADMIN/MANAGE đều có thể đóng ca (khi không bị người khác chiếm phiên)
+        // Người đang giữ phiên hợp lệ trên quầy, chủ ca hoặc ADMIN/MANAGE đều có thể
+        // đóng ca (khi không bị người khác chiếm phiên)
         if (!isPrivilegedUser(currentUser)) {
             if (posTerminalSessionService != null) {
                 posTerminalSessionService.assertUserCanOperateTerminal(currentUser, terminalId);
@@ -272,6 +275,7 @@ public class ShiftServiceImpl implements ShiftService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public ShiftClosingReportResponse getShiftReport(String terminalId) {
         Shift shift = null;
         if (terminalId != null && !terminalId.isBlank() && !"ALL".equalsIgnoreCase(terminalId)) {
@@ -353,19 +357,34 @@ public class ShiftServiceImpl implements ShiftService {
     @Override
     @Transactional(readOnly = true)
     public ShiftHistorySummaryResponse getShiftHistorySummary(String terminalId, String fromDate, String toDate) {
-        ShiftHistoryQueryRequest req = ShiftHistoryQueryRequest.builder()
-                .terminalId(terminalId)
-                .fromDate(fromDate)
-                .toDate(toDate)
-                .status("CLOSED")
-                .page(0)
-                .size(1000)
-                .build();
+        Specification<Shift> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (terminalId != null && !terminalId.isBlank() && !"ALL".equalsIgnoreCase(terminalId)) {
+                predicates.add(cb.equal(cb.upper(root.get("terminalId")), terminalId.trim().toUpperCase()));
+            }
+            predicates.add(cb.equal(root.get("status"), ShiftStatus.CLOSED));
+            if (fromDate != null && !fromDate.isBlank()) {
+                try {
+                    LocalDate from = LocalDate.parse(fromDate.trim());
+                    predicates
+                            .add(cb.greaterThanOrEqualTo(root.get("startTime"), LocalDateTime.of(from, LocalTime.MIN)));
+                } catch (Exception ignored) {
+                }
+            }
+            if (toDate != null && !toDate.isBlank()) {
+                try {
+                    LocalDate to = LocalDate.parse(toDate.trim());
+                    predicates.add(cb.lessThanOrEqualTo(root.get("startTime"), LocalDateTime.of(to, LocalTime.MAX)));
+                } catch (Exception ignored) {
+                }
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+        List<ShiftClosingReportResponse> content = shiftRepository.findAll(spec).stream()
+                .map(shiftMapper::toClosingReportResponse)
+                .toList();
 
-        Page<ShiftClosingReportResponse> history = getShiftHistory(req);
-        List<ShiftClosingReportResponse> content = history.getContent();
-
-        long totalShifts = history.getTotalElements();
+        long totalShifts = content.size();
         BigDecimal totalCashSales = BigDecimal.ZERO;
         BigDecimal totalDifference = BigDecimal.ZERO;
         BigDecimal totalOpeningCash = BigDecimal.ZERO;

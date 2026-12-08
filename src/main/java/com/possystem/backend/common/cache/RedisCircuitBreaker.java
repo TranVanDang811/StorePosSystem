@@ -3,6 +3,7 @@ package com.possystem.backend.common.cache;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -20,6 +21,7 @@ public class RedisCircuitBreaker {
     private final CacheProperties cacheProperties;
     private final AtomicInteger consecutiveFailures = new AtomicInteger(0);
     private final AtomicLong openUntilEpochMs = new AtomicLong(0L);
+    private final AtomicBoolean halfOpenProbeInFlight = new AtomicBoolean(false);
 
     public RedisCircuitBreaker(CacheProperties cacheProperties) {
         this.cacheProperties = cacheProperties;
@@ -34,7 +36,7 @@ public class RedisCircuitBreaker {
             return true;
         }
         if (System.currentTimeMillis() >= openUntil) {
-            return true; // Half-open probe allowed
+            return halfOpenProbeInFlight.compareAndSet(false, true); // Single-probe gate in HALF-OPEN
         }
         return false;
     }
@@ -55,6 +57,7 @@ public class RedisCircuitBreaker {
     }
 
     public void recordSuccess() {
+        halfOpenProbeInFlight.set(false);
         long previousOpenUntil = openUntilEpochMs.getAndSet(0L);
         int previousFailures = consecutiveFailures.getAndSet(0);
         if (previousOpenUntil > 0L || previousFailures > 0) {
@@ -63,6 +66,7 @@ public class RedisCircuitBreaker {
     }
 
     public void recordFailure(Throwable cause) {
+        halfOpenProbeInFlight.set(false);
         int failures = consecutiveFailures.incrementAndGet();
         long now = System.currentTimeMillis();
         long currentOpenUntil = openUntilEpochMs.get();

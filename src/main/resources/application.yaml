@@ -105,6 +105,9 @@ spring:
           auth: true
           starttls:
             enable: true
+          connectiontimeout: 5000
+          timeout: 5000
+          writetimeout: 5000
 
 cloudinary:
   cloud-name: ${CLOUDINARY_CLOUD_NAME:}
@@ -132,7 +135,7 @@ app:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}
   webhook:
     verify-signature: ${WEBHOOK_VERIFY_SIGNATURE:true}
-    secret: ${WEBHOOK_SECRET:dev-pos-webhook-hmac-secret-change-in-prod}
+    secret: ${WEBHOOK_SECRET:}
     vnpay-secret: ${WEBHOOK_VNPAY_SECRET:}
     momo-secret: ${WEBHOOK_MOMO_SECRET:}
     vietqr-secret: ${WEBHOOK_VIETQR_SECRET:}

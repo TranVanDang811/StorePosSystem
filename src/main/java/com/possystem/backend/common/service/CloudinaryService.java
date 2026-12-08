@@ -48,12 +48,13 @@ public class CloudinaryService {
 
         // Validate File Extension
         String originalFilename = file.getOriginalFilename();
-        if (originalFilename != null) {
-            String lowerFilename = originalFilename.toLowerCase();
-            boolean hasValidExt = ALLOWED_EXTENSIONS.stream().anyMatch(lowerFilename::endsWith);
-            if (!hasValidExt) {
-                throw new AppException(ErrorCode.UPLOAD_FAILED, "Phần mở rộng tệp không hợp lệ");
-            }
+        if (originalFilename == null || originalFilename.isBlank()) {
+            throw new AppException(ErrorCode.UPLOAD_FAILED, "Tên tệp không hợp lệ");
+        }
+        String lowerFilename = originalFilename.toLowerCase();
+        boolean hasValidExt = ALLOWED_EXTENSIONS.stream().anyMatch(lowerFilename::endsWith);
+        if (!hasValidExt) {
+            throw new AppException(ErrorCode.UPLOAD_FAILED, "Phần mở rộng tệp không hợp lệ");
         }
 
         byte[] fileBytes;

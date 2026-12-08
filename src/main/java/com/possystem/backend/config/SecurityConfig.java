@@ -91,8 +91,7 @@ public class SecurityConfig {
                     if (swaggerEnabled) {
                         request.requestMatchers(HttpMethod.GET, SWAGGER_ENDPOINTS).permitAll();
                     }
-                    request.requestMatchers("/actuator/prometheus", "/actuator/metrics/**", "/actuator/caches/**")
-                            .hasAuthority("ROLE_ADMIN");
+                    request.requestMatchers("/actuator/**").hasAuthority("ROLE_ADMIN");
 
                     // Các API khác cần login
                     request.anyRequest().authenticated();

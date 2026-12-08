@@ -188,6 +188,42 @@ public class PosTerminalSessionServiceImpl implements PosTerminalSessionService 
     }
 
     @Override
+    @Transactional
+    public void refreshActiveSessionsForUser(String username, String newJti, LocalDateTime expiresAt) {
+        if (username == null || username.isBlank()) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        List<PosTerminalSession> userSessions = posTerminalSessionRepository
+                .findAllByUsernameIgnoreCaseAndActiveTrue(username.trim());
+        for (PosTerminalSession session : userSessions) {
+            if (newJti != null) {
+                session.setSessionJti(newJti);
+            }
+            if (expiresAt != null) {
+                session.setExpiresAt(expiresAt);
+            }
+            session.setLastHeartbeatAt(now);
+            posTerminalSessionRepository.save(session);
+        }
+    }
+
+    @Override
+    @Transactional
+    public void releaseAllForUser(String username) {
+        if (username == null || username.isBlank()) {
+            return;
+        }
+        List<PosTerminalSession> userSessions = posTerminalSessionRepository
+                .findAllByUsernameIgnoreCaseAndActiveTrue(username.trim());
+        for (PosTerminalSession session : userSessions) {
+            session.setActive(false);
+            posTerminalSessionRepository.save(session);
+            log.info("Released POS terminal {} for deactivated/deleted user {}", session.getTerminalId(), username);
+        }
+    }
+
+    @Override
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
     @Transactional
     public void forceUnlockTerminal(String terminalId) {

@@ -28,11 +28,15 @@ public class WebhookEvent {
     @GeneratedValue(strategy = GenerationType.UUID)
     String id;
 
-    @Column(name = "idempotency_key", nullable = false, unique = true, length = 128)
+    @Column(name = "idempotency_key", nullable = false, unique = true, length = 191)
     String idempotencyKey;
 
     @Column(nullable = false, length = 50)
     String provider; // VIETQR, VNPAY, MOMO, PAYOS, ZALOPAY
+
+    @Column(name = "event_type", length = 100)
+    @Builder.Default
+    String eventType = "PAYMENT";
 
     @Column(name = "order_id", length = 64)
     String orderId;
@@ -44,10 +48,10 @@ public class WebhookEvent {
     @Column(nullable = false, length = 30)
     WebhookStatus status;
 
-    @Column(columnDefinition = "TEXT")
+    @Column(columnDefinition = "LONGTEXT")
     String payload;
 
-    @Column(name = "response_body", columnDefinition = "TEXT")
+    @Column(name = "response_body", columnDefinition = "LONGTEXT")
     String responseBody;
 
     @Column(name = "retry_count")

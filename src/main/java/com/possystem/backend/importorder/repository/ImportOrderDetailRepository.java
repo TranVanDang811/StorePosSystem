@@ -59,7 +59,10 @@ public interface ImportOrderDetailRepository
     @Query("""
         SELECT DISTINCT d.product.id
         FROM ImportOrderDetail d
-        WHERE d.importOrder.status <> com.possystem.backend.common.enums.ImportStatus.CANCELLED
+        WHERE d.importOrder.status NOT IN (
+            com.possystem.backend.common.enums.ImportStatus.CANCELLED,
+            com.possystem.backend.common.enums.ImportStatus.IMPORTED
+        )
           AND d.importOrder.importDate >= :since
     """)
     List<String> findProductIdsOrderedSince(@org.springframework.data.repository.query.Param("since") LocalDateTime since);

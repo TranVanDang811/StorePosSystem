@@ -28,6 +28,7 @@ public class Payment extends AbstractEntity {
     @Column(precision = 15, scale = 2)
     BigDecimal pointDiscount;
     Integer earnedPoints;
+    @Builder.Default
     Integer usedPoints = 0;
 
     @Enumerated(EnumType.STRING)
@@ -57,7 +58,12 @@ public class Payment extends AbstractEntity {
     @Column(precision = 15, scale = 2)
     BigDecimal changeAmount;  // Số tiền thối lại
 
-    BigDecimal totalRefunded; // tổng tiền đã hoàn
+    @Builder.Default
+    BigDecimal totalRefunded = BigDecimal.ZERO; // tổng tiền đã hoàn
+
+    @Version
+    @Builder.Default
+    Long version = 0L;
 
     @Column(columnDefinition = "TEXT")
     String refundHistoryJson; // JSON lưu danh sách các lần hoàn tiền

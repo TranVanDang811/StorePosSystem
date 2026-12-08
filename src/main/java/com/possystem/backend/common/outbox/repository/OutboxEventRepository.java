@@ -24,7 +24,7 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, String
             WHERE e.status = com.possystem.backend.common.outbox.entity.OutboxEvent$OutboxStatus.PENDING
                OR (e.status = com.possystem.backend.common.outbox.entity.OutboxEvent$OutboxStatus.FAILED
                    AND (e.nextRetryAt IS NULL OR e.nextRetryAt <= :now))
-            ORDER BY e.createdAt ASC
+            ORDER BY e.createdAt ASC, e.id ASC
             """)
     List<OutboxEvent> findDueEvents(@Param("now") LocalDateTime now, Pageable pageable);
 
@@ -40,7 +40,7 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, String
             SELECT COUNT(e) > 0 FROM OutboxEvent e
             WHERE e.orderingKey = :orderingKey
               AND e.id <> :currentId
-              AND e.createdAt < :createdAt
+              AND (e.createdAt < :createdAt OR (e.createdAt = :createdAt AND e.id < :currentId))
               AND e.status IN :blockingStatuses
             """)
     boolean existsEarlierBlockingEvent(

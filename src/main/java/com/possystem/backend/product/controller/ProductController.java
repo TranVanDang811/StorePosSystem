@@ -21,6 +21,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -129,6 +130,7 @@ public class ProductController {
     }
 
     // Auto-generate next 6-digit product code
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
     @GetMapping("/generate-code")
     @Operation(summary = "Generate next product code", description = "Tự động sinh mã sản phẩm 6 số theo tiền tố danh mục (Nguyên liệu: 99xxxx, Danh mục: 10xxxx, 11xxxx...)")
     public ApiResponse<Map<String, String>> generateProductCode(@RequestParam String categoryName) {

@@ -24,15 +24,22 @@ public class Discount {
     @Column(nullable = false)
     BigDecimal value;
 
-    boolean active;
+    @Builder.Default
+    boolean active = true;
+
+    @Builder.Default
+    @Column(name = "manually_disabled", nullable = false)
+    boolean manuallyDisabled = false;
 
     LocalDateTime startDate;
 
     LocalDateTime endDate;
 
+    @Builder.Default
     @Column(name = "usage_limit", nullable = false)
     int usageLimit = 0; // 0 = không giới hạn
 
+    @Builder.Default
     @Column(name = "used_count", nullable = false)
     int usedCount = 0;
 

@@ -81,7 +81,8 @@ public class ProductServiceImpl implements ProductService {
     @PreAuthorize("hasRole('ADMIN')")
     public ProductResponse create(ProductRequest request, MultipartFile file) {
         Category category = categoryRepository.findByName(request.getCategoryName())
-                .orElseThrow(() -> new AppException(ErrorCode.CATEGORY_NOT_FOUND, "Category not found: " + request.getCategoryName()));
+                .orElseThrow(() -> new AppException(ErrorCode.CATEGORY_NOT_FOUND,
+                        "Category not found: " + request.getCategoryName()));
 
         String finalCode;
         if (request.getProductCode() == null || request.getProductCode().isBlank()) {
@@ -115,7 +116,8 @@ public class ProductServiceImpl implements ProductService {
         }
 
         Supplier supplier = supplierRepository.findByName(request.getSupplierName())
-                .orElseThrow(() -> new AppException(ErrorCode.SUPPLIER_NOT_FOUND, "Supplier not found: " + request.getSupplierName()));
+                .orElseThrow(() -> new AppException(ErrorCode.SUPPLIER_NOT_FOUND,
+                        "Supplier not found: " + request.getSupplierName()));
         product.setSupplier(supplier);
 
         if (file != null && !file.isEmpty()) {
@@ -139,12 +141,14 @@ public class ProductServiceImpl implements ProductService {
         Category targetCategory = product.getCategory();
         if (request.getCategoryName() != null && !request.getCategoryName().isBlank()) {
             targetCategory = categoryRepository.findByName(request.getCategoryName().trim())
-                    .orElseThrow(() -> new AppException(ErrorCode.CATEGORY_NOT_FOUND, "Category not found: " + request.getCategoryName()));
+                    .orElseThrow(() -> new AppException(ErrorCode.CATEGORY_NOT_FOUND,
+                            "Category not found: " + request.getCategoryName()));
             product.setCategory(targetCategory);
         }
 
         if (request.getProductCode() != null && !request.getProductCode().isBlank()) {
-            String newCode = validateProductCodeForCategory(request.getProductCode(), targetCategory, product.getProductCode());
+            String newCode = validateProductCodeForCategory(request.getProductCode(), targetCategory,
+                    product.getProductCode());
             product.setProductCode(newCode);
         } else if (targetCategory != null) {
             String expectedPrefix = categoryService.getEffectivePrefix(targetCategory);
@@ -169,7 +173,8 @@ public class ProductServiceImpl implements ProductService {
             product.setUnit(request.getUnit().trim());
         }
 
-        ProductType effectiveType = resolveProductType(request.getProductType(), targetCategory, product.getProductType());
+        ProductType effectiveType = resolveProductType(request.getProductType(), targetCategory,
+                product.getProductType());
         product.setProductType(effectiveType);
         applyUnitConversion(product, request);
 
@@ -179,6 +184,7 @@ public class ProductServiceImpl implements ProductService {
             int newStock = request.getStock().intValue();
             stockAdjusted = (newStock != beforeStock);
             product.setStock(newStock);
+            product.setFractionalUsed(BigDecimal.ZERO);
             if (effectiveType != ProductType.PREPARED) {
                 if (newStock <= 0 && product.getStatus() == ProductStatus.ACTIVE) {
                     product.setStatus(ProductStatus.OUT_OF_STOCK);
@@ -190,7 +196,8 @@ public class ProductServiceImpl implements ProductService {
 
         if (request.getSupplierName() != null && !request.getSupplierName().isBlank()) {
             Supplier supplier = supplierRepository.findByName(request.getSupplierName().trim())
-                    .orElseThrow(() -> new AppException(ErrorCode.SUPPLIER_NOT_FOUND, "Supplier not found: " + request.getSupplierName()));
+                    .orElseThrow(() -> new AppException(ErrorCode.SUPPLIER_NOT_FOUND,
+                            "Supplier not found: " + request.getSupplierName()));
             product.setSupplier(supplier);
         }
 
@@ -271,8 +278,7 @@ public class ProductServiceImpl implements ProductService {
                 request != null ? request.getAutoReorderEnabled() : null,
                 request != null ? request.getMinStock() : null,
                 request != null ? request.getTargetStock() : null,
-                request != null ? request.getPackSize() : null
-        );
+                request != null ? request.getPackSize() : null);
 
         product = productRepository.save(product);
         if (cacheInvalidationService != null) {
@@ -301,7 +307,8 @@ public class ProductServiceImpl implements ProductService {
                 .orElseThrow(() -> new AppException(ErrorCode.PRODUCT_NOT_FOUND));
 
         if (product.getProductType() == ProductType.INGREDIENT
-                || (product.getCategory() != null && categoryService.isIngredientCategory(product.getCategory().getName()))) {
+                || (product.getCategory() != null
+                        && categoryService.isIngredientCategory(product.getCategory().getName()))) {
             throw new AppException(ErrorCode.INVALID_REQUEST,
                     "Nguyên liệu thô không thể tự gắn công thức pha chế.");
         }
@@ -317,18 +324,17 @@ public class ProductServiceImpl implements ProductService {
             }
             String ingId = item.getIngredientId().trim();
             if (ingId.equals(productId)) {
-                throw new AppException(ErrorCode.INVALID_REQUEST, "Sản phẩm không thể tự làm nguyên liệu cho chính nó.");
+                throw new AppException(ErrorCode.INVALID_REQUEST,
+                        "Sản phẩm không thể tự làm nguyên liệu cho chính nó.");
             }
             if (item.getQuantityRequired() == null || item.getQuantityRequired().compareTo(BigDecimal.ZERO) <= 0) {
                 throw new AppException(ErrorCode.INVALID_REQUEST, "Định lượng nguyên liệu phải lớn hơn 0.");
             }
-            mergedByIngredient.merge(ingId, item, (existing, incoming) ->
-                    ProductRecipeItemRequest.builder()
-                            .ingredientId(ingId)
-                            .quantityRequired(existing.getQuantityRequired().add(incoming.getQuantityRequired()))
-                            .unit(existing.getUnit() != null ? existing.getUnit() : incoming.getUnit())
-                            .build()
-            );
+            mergedByIngredient.merge(ingId, item, (existing, incoming) -> ProductRecipeItemRequest.builder()
+                    .ingredientId(ingId)
+                    .quantityRequired(existing.getQuantityRequired().add(incoming.getQuantityRequired()))
+                    .unit(existing.getUnit() != null ? existing.getUnit() : incoming.getUnit())
+                    .build());
         }
 
         if (productRecipeRepository != null) {
@@ -383,7 +389,8 @@ public class ProductServiceImpl implements ProductService {
                     key,
                     () -> {
                         Pageable pageable = PageRequest.of(page, size, Sort.by("createdAt").descending());
-                        return CachedPage.from(enrichPage(productRepository.findAll(pageable).map(productMapper::toProductResponse)));
+                        return CachedPage.from(
+                                enrichPage(productRepository.findAll(pageable).map(productMapper::toProductResponse)));
                     });
             return cached != null ? cached.toPage() : Page.empty();
         }
@@ -404,20 +411,19 @@ public class ProductServiceImpl implements ProductService {
 
         String cacheKey = buildFilterCacheKey(
                 pageIndex, pageSize, keyword, productCode, categoryName, price, status,
-                request.getSortByPrice(), request.getSortByName(), request.getSortByCreatedAt()
-        );
+                request.getSortByPrice(), request.getSortByName(), request.getSortByCreatedAt());
 
         if (posCacheService != null) {
             CachedPage<ProductResponse> cached = posCacheService.getOrLoad(
                     CacheNames.PRODUCTS_LIST,
                     cacheKey,
                     () -> CachedPage.from(loadFilteredProductsFromDb(
-                            request, pageIndex, pageSize, keyword, productCode, categoryName, price, status
-                    )));
+                            request, pageIndex, pageSize, keyword, productCode, categoryName, price, status)));
             return cached != null ? cached.toPage() : Page.empty();
         }
 
-        return loadFilteredProductsFromDb(request, pageIndex, pageSize, keyword, productCode, categoryName, price, status);
+        return loadFilteredProductsFromDb(request, pageIndex, pageSize, keyword, productCode, categoryName, price,
+                status);
     }
 
     private Page<ProductResponse> loadFilteredProductsFromDb(
@@ -428,8 +434,7 @@ public class ProductServiceImpl implements ProductService {
             String productCode,
             String categoryName,
             BigDecimal price,
-            ProductStatus status
-    ) {
+            ProductStatus status) {
         List<Sort.Order> orders = new ArrayList<>();
 
         Optional.ofNullable(request.getSortByPrice())
@@ -442,7 +447,8 @@ public class ProductServiceImpl implements ProductService {
 
         Optional.ofNullable(request.getSortByCreatedAt())
                 .map(String::toUpperCase)
-                .ifPresent(sort -> orders.add("ASC".equals(sort) ? Sort.Order.asc("createdAt") : Sort.Order.desc("createdAt")));
+                .ifPresent(sort -> orders
+                        .add("ASC".equals(sort) ? Sort.Order.asc("createdAt") : Sort.Order.desc("createdAt")));
 
         if (orders.isEmpty()) {
             orders.add(Sort.Order.desc("createdAt"));
@@ -456,8 +462,7 @@ public class ProductServiceImpl implements ProductService {
                 categoryName,
                 price,
                 status,
-                pageable
-        );
+                pageable);
 
         return enrichPage(productPage.map(productMapper::toProductResponse));
     }
@@ -467,8 +472,8 @@ public class ProductServiceImpl implements ProductService {
         String code = productCode != null ? productCode.trim() : "";
         String key = "code:" + code.toUpperCase();
         if (posCacheService != null) {
-            return posCacheService.getOrLoad(CacheNames.PRODUCTS_DETAIL, key, () ->
-                    enrichSingle(productMapper.toProductResponse(
+            return posCacheService.getOrLoad(CacheNames.PRODUCTS_DETAIL, key,
+                    () -> enrichSingle(productMapper.toProductResponse(
                             productRepository.findByProductCodeIgnoreCase(code)
                                     .orElseThrow(() -> new AppException(ErrorCode.PRODUCT_NOT_FOUND)))));
         }
@@ -585,13 +590,15 @@ public class ProductServiceImpl implements ProductService {
     }
 
     private String trimToNull(String s) {
-        if (s == null) return null;
+        if (s == null)
+            return null;
         String t = s.trim();
         return t.isBlank() ? null : t;
     }
 
     /**
-     * Xác thực mã sản phẩm 6 chữ số, khớp tiền tố danh mục (99 cho Nguyên liệu, 11/12/... theo danh mục) và không trùng lặp.
+     * Xác thực mã sản phẩm 6 chữ số, khớp tiền tố danh mục (99 cho Nguyên liệu,
+     * 11/12/... theo danh mục) và không trùng lặp.
      */
     private String validateProductCodeForCategory(String rawCode, Category category, String existingCode) {
         String code = rawCode.trim();
@@ -603,7 +610,8 @@ public class ProductServiceImpl implements ProductService {
             String expectedPrefix = categoryService.getEffectivePrefix(category);
             if (!code.startsWith(expectedPrefix)) {
                 throw new AppException(ErrorCode.INVALID_REQUEST,
-                        String.format("Mã sản phẩm thuộc danh mục '%s' phải bắt đầu bằng '%s' và gồm đúng 6 chữ số (VD: %s0001, %s0002)",
+                        String.format(
+                                "Mã sản phẩm thuộc danh mục '%s' phải bắt đầu bằng '%s' và gồm đúng 6 chữ số (VD: %s0001, %s0002)",
                                 category.getName(), expectedPrefix, expectedPrefix, expectedPrefix));
             }
         }
@@ -620,7 +628,8 @@ public class ProductServiceImpl implements ProductService {
             throw new AppException(ErrorCode.CATEGORY_NOT_FOUND, "Vui lòng chọn danh mục để sinh mã sản phẩm");
         }
         Category category = categoryRepository.findByName(categoryName.trim())
-                .orElseThrow(() -> new AppException(ErrorCode.CATEGORY_NOT_FOUND, "Không tìm thấy danh mục: " + categoryName));
+                .orElseThrow(() -> new AppException(ErrorCode.CATEGORY_NOT_FOUND,
+                        "Không tìm thấy danh mục: " + categoryName));
 
         String prefix = categoryService.getEffectivePrefix(category);
 
@@ -633,7 +642,8 @@ public class ProductServiceImpl implements ProductService {
                     if (seq > maxSeq) {
                         maxSeq = seq;
                     }
-                } catch (NumberFormatException ignored) {}
+                } catch (NumberFormatException ignored) {
+                }
             }
         }
 
@@ -672,8 +682,7 @@ public class ProductServiceImpl implements ProductService {
                 request.getAutoReorderEnabled(),
                 request.getMinStock(),
                 request.getTargetStock(),
-                request.getPackSize()
-        );
+                request.getPackSize());
     }
 
     private void applyReorderSettings(
@@ -808,7 +817,8 @@ public class ProductServiceImpl implements ProductService {
         }
 
         for (ProductResponse resp : responses) {
-            if (resp == null || resp.getId() == null) continue;
+            if (resp == null || resp.getId() == null)
+                continue;
             List<ProductRecipe> itemEntities = recipesByProductId.getOrDefault(resp.getId(), List.of());
             if (itemEntities.isEmpty()) {
                 resp.setRecipes(List.of());

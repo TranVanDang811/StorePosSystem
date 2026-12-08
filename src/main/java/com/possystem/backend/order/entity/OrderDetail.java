@@ -41,4 +41,7 @@ public class OrderDetail {
 
     @Column(length = 255)
     String note;
+
+    @Column(name = "consumed_ingredients_json", columnDefinition = "TEXT")
+    String consumedIngredientsJson;
 }

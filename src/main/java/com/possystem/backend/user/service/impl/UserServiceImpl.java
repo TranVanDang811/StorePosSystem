@@ -3,6 +3,7 @@ package com.possystem.backend.user.service.impl;
 import com.possystem.backend.auth.service.JwtValidationCacheService;
 import com.possystem.backend.common.enums.UserStatus;
 import org.springframework.beans.factory.annotation.Autowired;
+import com.possystem.backend.shift.service.PosTerminalSessionService;
 import com.possystem.backend.common.exception.AppException;
 import com.possystem.backend.common.exception.ErrorCode;
 import com.possystem.backend.common.util.mapper.CustomerProfileMapper;
@@ -55,6 +56,11 @@ public class UserServiceImpl implements UserService {
     @lombok.experimental.NonFinal
     @Autowired(required = false)
     JwtValidationCacheService jwtValidationCacheService;
+
+    @lombok.experimental.NonFinal
+    @Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    PosTerminalSessionService posTerminalSessionService;
     @Transactional
     @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
     public UserResponse createUser(UserCreationRequest request) {
@@ -66,17 +72,22 @@ public class UserServiceImpl implements UserService {
         boolean isCallerManager = auth != null && auth.getAuthorities().stream()
                 .anyMatch(a -> a.getAuthority().equals("MANAGE") || a.getAuthority().equals("ROLE_MANAGE"));
 
-        String requestedRole = request.getRoles();
-        if (!isCallerAdmin) {
-            if ("ADMIN".equalsIgnoreCase(requestedRole)) {
+        String requestedRole = request.getRoles() != null
+                ? request.getRoles().trim().replaceFirst("(?i)^ROLE_", "").toUpperCase(java.util.Locale.ROOT)
+                : "";
+        java.util.Set<String> allowedRoles = isCallerAdmin
+                ? java.util.Set.of("ADMIN", "MANAGE", "EMPLOYEE", "CUSTOMER")
+                : isCallerManager
+                ? java.util.Set.of("EMPLOYEE", "CUSTOMER")
+                : java.util.Set.of("CUSTOMER");
+        if (!allowedRoles.contains(requestedRole)) {
+            if ("ADMIN".equals(requestedRole)) {
                 throw new AppException(ErrorCode.UNAUTHORIZED, "Chỉ Quản trị viên (ADMIN) mới có quyền tạo tài khoản ADMIN");
             }
-            if (!isCallerManager && "MANAGE".equalsIgnoreCase(requestedRole)) {
+            if ("MANAGE".equals(requestedRole)) {
                 throw new AppException(ErrorCode.UNAUTHORIZED, "Chỉ Quản trị viên (ADMIN) mới có quyền tạo tài khoản Quản lý");
             }
-            if (!isCallerManager && !"CUSTOMER".equalsIgnoreCase(requestedRole)) {
-                throw new AppException(ErrorCode.UNAUTHORIZED, "Nhân viên (EMPLOYEE) chỉ có quyền tạo tài khoản Khách hàng (CUSTOMER)");
-            }
+            throw new AppException(ErrorCode.UNAUTHORIZED, "Nhân viên (EMPLOYEE) chỉ có quyền tạo tài khoản Khách hàng (CUSTOMER)");
         }
 
         User user = userMapper.toUser(request);
@@ -84,7 +95,7 @@ public class UserServiceImpl implements UserService {
         String cleanPhone = normalizeAndValidateUniquePhone(user.getPhone(), null);
         user.setPhone(cleanPhone);
 
-        Role role = roleRepository.findByName(request.getRoles())
+        Role role = roleRepository.findByName(requestedRole)
                 .orElseThrow(() -> new AppException(ErrorCode.ROLE_NOT_FOUND));
         user.setRoles(Set.of(role));
 
@@ -112,6 +123,11 @@ public class UserServiceImpl implements UserService {
 
             if (user.getCustomerProfile() != null) {
                 user.getCustomerProfile().setUser(user);
+                if (!isCallerAdmin) {
+                    // Prevent loyalty point minting / arbitrary tier assignment by non-ADMIN callers
+                    user.getCustomerProfile().setLoyaltyPoints(0);
+                    user.getCustomerProfile().setMembershipLevel("NONE");
+                }
             } else {
                 CustomerProfile cp = CustomerProfile.builder()
                         .user(user)
@@ -215,6 +231,9 @@ public class UserServiceImpl implements UserService {
         if (jwtValidationCacheService != null) {
             jwtValidationCacheService.evictUserAuthState(user.getUsername());
         }
+        if (posTerminalSessionService != null) {
+            posTerminalSessionService.releaseAllForUser(user.getUsername());
+        }
     }
 
     @PreAuthorize("hasRole('ADMIN')")
@@ -229,6 +248,9 @@ public class UserServiceImpl implements UserService {
         if (jwtValidationCacheService != null) {
             jwtValidationCacheService.evictUserAuthState(saved.getUsername());
         }
+        if (posTerminalSessionService != null && status != UserStatus.ACTIVE) {
+            posTerminalSessionService.releaseAllForUser(saved.getUsername());
+        }
         return userMapper.toUserResponse(saved);
     }
 
@@ -238,14 +260,22 @@ public class UserServiceImpl implements UserService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
-        Role role = roleRepository.findByName(roleName)
+        String cleanRole = roleName != null
+                ? roleName.trim().replaceFirst("(?i)^ROLE_", "").toUpperCase(java.util.Locale.ROOT)
+                : "";
+        Role role = roleRepository.findByName(cleanRole)
                 .orElseThrow(() -> new AppException(ErrorCode.ROLE_NOT_FOUND));
 
         Set<Role> newRoles = new HashSet<>();
         newRoles.add(role);
         user.setRoles(newRoles);
+        user.setPasswordChangedAt(LocalDateTime.now()); // Invalidate active tokens holding stale elevated authorities
 
-        return userMapper.toUserResponse(userRepository.save(user));
+        User saved = userRepository.save(user);
+        if (jwtValidationCacheService != null) {
+            jwtValidationCacheService.evictUserAuthState(saved.getUsername());
+        }
+        return userMapper.toUserResponse(saved);
     }
 
     @Transactional
@@ -317,21 +347,66 @@ public class UserServiceImpl implements UserService {
         return userMapper.toUserResponse(user);
     }
 
-    @PostAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE') or (returnObject != null && returnObject.username != null && returnObject.username == authentication.name)")
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE') or hasRole('CUSTOMER')")
     public UserResponse getUserById(String userId) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        boolean isPrivileged = hasAnyAuthority(auth, "ADMIN", "ROLE_ADMIN", "MANAGE", "ROLE_MANAGE");
+        boolean isEmployee = hasAnyAuthority(auth, "EMPLOYEE", "ROLE_EMPLOYEE");
+        String callerName = auth != null ? auth.getName() : null;
+
+        if (!isPrivileged && !isEmployee) {
+            User current = (callerName != null) ? userRepository.findByUsername(callerName).orElse(null) : null;
+            if (current == null || !current.getId().equals(userId)) {
+                throw new AppException(ErrorCode.UNAUTHORIZED);
+            }
+            return userMapper.toUserResponse(current);
+        }
+
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
-        return userMapper.toUserResponse(user);
+        boolean isSelf = callerName != null && callerName.equals(user.getUsername());
+        if (!isPrivileged && !isSelf && hasPrivilegedRole(user)) {
+            throw new AppException(ErrorCode.UNAUTHORIZED, "Nhân viên không có quyền xem thông tin tài khoản Quản lý/Admin");
+        }
+
+        UserResponse res = userMapper.toUserResponse(user);
+        if (!isPrivileged && !isSelf && res != null) {
+            res.setEmployeeProfile(null);
+        }
+        return res;
     }
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
     public UserResponse getCustomerByPhone(String phone) {
-
         User user = UserLookupHelper.findBestByPhone(userRepository, phone)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
-        return userMapper.toUserResponse(user);
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        boolean isPrivileged = auth == null || hasAnyAuthority(auth, "ADMIN", "ROLE_ADMIN", "MANAGE", "ROLE_MANAGE");
+        if (!isPrivileged && hasPrivilegedRole(user)) {
+            throw new AppException(ErrorCode.UNAUTHORIZED, "Nhân viên không có quyền tra cứu thông tin tài khoản Quản lý/Admin");
+        }
+
+        UserResponse res = userMapper.toUserResponse(user);
+        if (!isPrivileged && res != null) {
+            res.setEmployeeProfile(null);
+        }
+        return res;
+    }
+
+    private boolean hasAnyAuthority(Authentication auth, String... names) {
+        if (auth == null || auth.getAuthorities() == null) return false;
+        java.util.Set<String> expected = java.util.Set.of(names);
+        return auth.getAuthorities().stream().anyMatch(a -> expected.contains(a.getAuthority()));
+    }
+
+    private boolean hasPrivilegedRole(User target) {
+        if (target == null || target.getRoles() == null) return false;
+        return target.getRoles().stream().anyMatch(r -> {
+            String n = r.getName() != null ? r.getName().trim().toUpperCase(java.util.Locale.ROOT) : "";
+            return "ADMIN".equals(n) || "ROLE_ADMIN".equals(n) || "MANAGE".equals(n) || "ROLE_MANAGE".equals(n);
+        });
     }
 
     private String normalizeAndValidateUniquePhone(String rawPhone, String excludeUserId) {

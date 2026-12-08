@@ -45,32 +45,47 @@ public class WebSocketAuthInterceptor implements ChannelInterceptor {
             try {
                 Jwt jwt = customJwtDecoder.decode(rawToken);
                 AbstractAuthenticationToken auth = jwtAuthenticationConverter.convert(jwt);
+                if (!hasStaffAuthority(auth)) {
+                    throw new AccessDeniedException("Insufficient privileges for POS WebSocket connection");
+                }
                 accessor.setUser(auth);
+            } catch (AccessDeniedException ex) {
+                throw ex;
             } catch (Exception ex) {
                 log.warn("Rejected unauthenticated STOMP CONNECT: {}", ex.getMessage());
                 throw new AccessDeniedException("Invalid or expired WebSocket JWT token");
             }
-        } else if (StompCommand.SUBSCRIBE.equals(accessor.getCommand())) {
+        } else if (StompCommand.SUBSCRIBE.equals(accessor.getCommand())
+                || StompCommand.SEND.equals(accessor.getCommand())) {
             if (!(accessor.getUser() instanceof Authentication auth) || !auth.isAuthenticated()) {
-                throw new AccessDeniedException("Unauthenticated STOMP SUBSCRIBE rejected");
+                throw new AccessDeniedException("Unauthenticated STOMP frame rejected");
             }
             String destination = accessor.getDestination();
-            if (destination != null && destination.startsWith("/topic/")) {
-                boolean isStaff = auth.getAuthorities().stream()
-                        .map(GrantedAuthority::getAuthority)
-                        .anyMatch(a -> "ROLE_ADMIN".equals(a)
-                                || "ROLE_MANAGE".equals(a)
-                                || "ROLE_EMPLOYEE".equals(a)
-                                || "ADMIN".equals(a)
-                                || "MANAGE".equals(a)
-                                || "EMPLOYEE".equals(a));
-                if (!isStaff) {
-                    throw new AccessDeniedException("Insufficient privileges for POS topic subscription");
+            if (destination != null && (destination.startsWith("/topic/")
+                    || destination.startsWith("/queue/")
+                    || destination.startsWith("/app/")
+                    || destination.startsWith("/user/"))) {
+                if (!hasStaffAuthority(auth)) {
+                    throw new AccessDeniedException("Insufficient privileges for POS WebSocket destination");
                 }
             }
         }
 
         return message;
+    }
+
+    private boolean hasStaffAuthority(Authentication auth) {
+        if (auth == null || auth.getAuthorities() == null) {
+            return false;
+        }
+        return auth.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .anyMatch(a -> "ROLE_ADMIN".equals(a)
+                        || "ROLE_MANAGE".equals(a)
+                        || "ROLE_EMPLOYEE".equals(a)
+                        || "ADMIN".equals(a)
+                        || "MANAGE".equals(a)
+                        || "EMPLOYEE".equals(a));
     }
 
     private String resolveBearerToken(StompHeaderAccessor accessor) {

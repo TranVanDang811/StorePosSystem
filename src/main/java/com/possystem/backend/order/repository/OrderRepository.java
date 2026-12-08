@@ -2,10 +2,12 @@ package com.possystem.backend.order.repository;
 
 import com.possystem.backend.common.enums.OrderStatus;
 import com.possystem.backend.order.entity.Orders;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -18,6 +20,10 @@ import java.util.Optional;
 
 @Repository
 public interface OrderRepository extends JpaRepository<Orders, String> {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM Orders o WHERE o.id = :id")
+    Optional<Orders> findByIdWithLock(@Param("id") String id);
+
     Optional<Orders> findByOrderCode(String orderCode);
 
     List<Orders> findAllByCreatedAtBetween(LocalDateTime start, LocalDateTime end);
@@ -65,8 +71,8 @@ public interface OrderRepository extends JpaRepository<Orders, String> {
             JOIN od.product p
             LEFT JOIN p.category c
             JOIN od.order o
-            WHERE FUNCTION('MONTH', COALESCE(o.createdAt, o.updatedAt)) = :#{#month.monthValue}
-              AND FUNCTION('YEAR', COALESCE(o.createdAt, o.updatedAt)) = :#{#month.year}
+            WHERE o.createdAt >= :#{#month.atDay(1).atStartOfDay()}
+              AND o.createdAt < :#{#month.plusMonths(1).atDay(1).atStartOfDay()}
               AND o.status = com.possystem.backend.common.enums.OrderStatus.PAID
             GROUP BY p.id, p.name, c.name, p.imageUrl, p.price, p.stock
             HAVING SUM(od.quantity - od.refundedQuantity) > 0

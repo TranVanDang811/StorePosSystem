@@ -74,16 +74,23 @@ public class OrderServiceImpl implements OrderService {
     PosBusinessMetrics businessMetrics;
     PaymentRepository paymentRepository;
 
+    @lombok.experimental.NonFinal
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    jakarta.persistence.EntityManager entityManager;
+
     @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
     @Transactional
     public OrderResponse createOrder(OrderRequest request) {
 
-        String terminalId = (request.getTerminalId() != null && !request.getTerminalId().isBlank())
+        boolean explicitTerminal = request.getTerminalId() != null && !request.getTerminalId().isBlank();
+        String terminalId = explicitTerminal
                 ? request.getTerminalId().trim().toUpperCase(java.util.Locale.ROOT)
-                : "POS_1";
+                : shiftRepository.findFirstByStatusOrderByStartTimeDesc(ShiftStatus.OPEN)
+                        .map(s -> s.getTerminalId() != null ? s.getTerminalId() : "POS_1")
+                        .orElse("POS_1");
 
-        // Kiểm tra ca làm việc đang mở (Shift Guarding) - Kiểm tra theo quầy khi terminalId được chỉ định
-        boolean hasOpenShift = (request.getTerminalId() != null && !request.getTerminalId().isBlank())
+        // Kiểm tra ca làm việc đang mở (Shift Guarding)
+        boolean hasOpenShift = explicitTerminal
                 ? shiftRepository.existsByStatusAndTerminalId(ShiftStatus.OPEN, terminalId)
                 : shiftRepository.existsByStatus(ShiftStatus.OPEN);
         if (!hasOpenShift) {
@@ -317,6 +324,10 @@ public class OrderServiceImpl implements OrderService {
             throw new AppException(ErrorCode.ORDER_ALREADY_PAID,
                     "Không thể xóa đơn hàng đã thanh toán. Hãy thực hiện quy trình hoàn trả hợp lệ.");
         }
+        if (paymentRepository != null && paymentRepository.findByOrder_Id(orderId) != null) {
+            throw new AppException(ErrorCode.PAYMENT_ALREADY_EXISTS,
+                    "Không thể xóa đơn hàng đã phát sinh giao dịch thanh toán.");
+        }
 
         orderRepository.delete(order);
         if (cacheInvalidationService != null) {
@@ -404,6 +415,11 @@ public class OrderServiceImpl implements OrderService {
         Orders order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_EXISTED));
 
+        if (order.getStatus() != OrderStatus.PENDING) {
+            throw new AppException(ErrorCode.CANNOT_CANCEL_ORDER,
+                    "Chỉ có thể treo đơn hàng đang ở trạng thái chờ thanh toán (PENDING)");
+        }
+
         order.setStatus(OrderStatus.HOLD);
 
         orderRepository.save(order);
@@ -422,11 +438,17 @@ public class OrderServiceImpl implements OrderService {
         if (order.getStatus() == OrderStatus.PAID) {
             throw new AppException(ErrorCode.ORDER_ALREADY_PAID);
         }
+        if (order.getStatus() == OrderStatus.CANCELED) {
+            throw new AppException(ErrorCode.CANNOT_CANCEL_ORDER, "Không thể cập nhật đơn hàng đã bị hủy");
+        }
 
         if (order.getOrderDetails() == null) {
             order.setOrderDetails(new java.util.HashSet<>());
         } else {
             order.getOrderDetails().clear();
+            if (entityManager != null) {
+                entityManager.flush();
+            }
         }
 
         Map<String, OrderDetailRequest> mergedRequests = mergeOrderDetailRequests(request.getOrderDetails());
@@ -464,7 +486,7 @@ public class OrderServiceImpl implements OrderService {
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE') or hasRole('EMPLOYEE')")
     public Page<OrderResponse> getOrdersByStatus(OrderStatus status, int page, int size) {
 
-        Pageable pageable = PageRequest.of(page, size);
+        Pageable pageable = PageRequest.of(Math.max(0, page), Math.min(100, Math.max(1, size)));
 
         return orderRepository
                 .findByStatus(status, pageable)

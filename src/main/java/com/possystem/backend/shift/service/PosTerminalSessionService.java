@@ -20,6 +20,14 @@ public interface PosTerminalSessionService {
 
     void releaseByTokenJti(String sessionJti);
 
+    default void refreshActiveSessionsForUser(String username, String newJti, LocalDateTime expiresAt) {
+        // Default no-op for mocked unit tests
+    }
+
+    default void releaseAllForUser(String username) {
+        // Default no-op for mocked unit tests
+    }
+
     void forceUnlockTerminal(String terminalId);
 
     void assertUserCanOperateTerminal(User user, String terminalId);

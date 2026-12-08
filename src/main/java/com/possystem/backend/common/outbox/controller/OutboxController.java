@@ -107,13 +107,13 @@ public class OutboxController {
     }
 
     @GetMapping("/audit")
-    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
+    @PreAuthorize("hasRole('ADMIN')")
     @Operation(summary = "Xem lịch sử Audit Event phát sinh bất đồng bộ từ Outbox")
     public ResponseEntity<ApiResponse<Page<AuditEvent>>> getAuditEvents(
             @RequestParam(required = false) String aggregateId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
-        PageRequest pageable = PageRequest.of(Math.max(0, page), Math.min(size, 100));
+        PageRequest pageable = PageRequest.of(Math.max(0, page), Math.min(100, Math.max(1, size)));
         Page<AuditEvent> result = (aggregateId != null && !aggregateId.isBlank())
                 ? auditEventRepository.findByAggregateIdOrderByOccurredAtDesc(aggregateId.trim(), pageable)
                 : auditEventRepository.findAllByOrderByOccurredAtDesc(pageable);
@@ -130,7 +130,7 @@ public class OutboxController {
             @RequestParam(required = false) String orderId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
-        PageRequest pageable = PageRequest.of(Math.max(0, page), Math.min(size, 100));
+        PageRequest pageable = PageRequest.of(Math.max(0, page), Math.min(100, Math.max(1, size)));
         Page<InvoiceRecord> result = (orderId != null && !orderId.isBlank())
                 ? invoiceRecordRepository.findByOrderIdOrderByGeneratedAtDesc(orderId.trim(), pageable)
                 : invoiceRecordRepository.findAllByOrderByGeneratedAtDesc(pageable);

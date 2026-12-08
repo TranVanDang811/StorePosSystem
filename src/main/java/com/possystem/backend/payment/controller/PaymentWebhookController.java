@@ -45,11 +45,12 @@ public class PaymentWebhookController {
         String key = idempotencyKeyHeader != null ? idempotencyKeyHeader : xIdempotencyKeyHeader;
         WebhookResult result = paymentWebhookService.processWebhook(provider, key, payload);
 
-        return ResponseEntity.ok(ApiResponse.<WebhookResult>builder()
-                .code(result.isSuccess() ? 200 : 400)
-                .message(result.getMessage())
-                .result(result)
-                .build());
+        return ResponseEntity.status(result.isSuccess() ? HttpStatus.OK : HttpStatus.BAD_REQUEST)
+                .body(ApiResponse.<WebhookResult>builder()
+                        .code(result.isSuccess() ? 200 : 400)
+                        .message(result.getMessage())
+                        .result(result)
+                        .build());
     }
 
     @PostMapping("/vietqr")
@@ -67,11 +68,12 @@ public class PaymentWebhookController {
         payload.setProvider("VIETQR");
         WebhookResult result = paymentWebhookService.processWebhook("VIETQR", idempotencyKey, payload);
 
-        return ResponseEntity.ok(ApiResponse.<WebhookResult>builder()
-                .code(result.isSuccess() ? 200 : 400)
-                .message(result.getMessage())
-                .result(result)
-                .build());
+        return ResponseEntity.status(result.isSuccess() ? HttpStatus.OK : HttpStatus.BAD_REQUEST)
+                .body(ApiResponse.<WebhookResult>builder()
+                        .code(result.isSuccess() ? 200 : 400)
+                        .message(result.getMessage())
+                        .result(result)
+                        .build());
     }
 
     @PostMapping("/vnpay")
@@ -89,11 +91,12 @@ public class PaymentWebhookController {
         payload.setProvider("VNPAY");
         WebhookResult result = paymentWebhookService.processWebhook("VNPAY", idempotencyKey, payload);
 
-        return ResponseEntity.ok(ApiResponse.<WebhookResult>builder()
-                .code(result.isSuccess() ? 200 : 400)
-                .message(result.getMessage())
-                .result(result)
-                .build());
+        return ResponseEntity.status(result.isSuccess() ? HttpStatus.OK : HttpStatus.BAD_REQUEST)
+                .body(ApiResponse.<WebhookResult>builder()
+                        .code(result.isSuccess() ? 200 : 400)
+                        .message(result.getMessage())
+                        .result(result)
+                        .build());
     }
 
     @PostMapping("/momo")
@@ -111,11 +114,12 @@ public class PaymentWebhookController {
         payload.setProvider("MOMO");
         WebhookResult result = paymentWebhookService.processWebhook("MOMO", idempotencyKey, payload);
 
-        return ResponseEntity.ok(ApiResponse.<WebhookResult>builder()
-                .code(result.isSuccess() ? 200 : 400)
-                .message(result.getMessage())
-                .result(result)
-                .build());
+        return ResponseEntity.status(result.isSuccess() ? HttpStatus.OK : HttpStatus.BAD_REQUEST)
+                .body(ApiResponse.<WebhookResult>builder()
+                        .code(result.isSuccess() ? 200 : 400)
+                        .message(result.getMessage())
+                        .result(result)
+                        .build());
     }
 
     @PostMapping("/reconcile")

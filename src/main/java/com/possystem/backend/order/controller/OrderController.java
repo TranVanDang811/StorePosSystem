@@ -94,6 +94,7 @@ public class OrderController {
 
     @Operation(summary = "Filter orders", description = "Filter orders by date range and optionally by status.")
     //List of orders by start end date and status
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
     @GetMapping("/filter")
     public ApiResponse<List<OrderResponse>> filterByDateRange(  @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime start,
                                                    @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime end,
@@ -103,6 +104,7 @@ public class OrderController {
 
     @Operation(summary = "Revenue statistics", description = "Get total revenue and order count between two dates.")
     //Revenue
+    @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
     @GetMapping("/revenue")
     public ApiResponse<RevenueStatsResponse> revenueStats(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime start,
                                              @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime end) {

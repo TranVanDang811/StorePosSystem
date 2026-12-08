@@ -105,12 +105,18 @@ public class RateLimitingFilter extends OncePerRequestFilter {
     }
 
     private TierSpec resolveTier(String method, String path, RateLimitProperties props) {
-        if ("POST".equalsIgnoreCase(method) && (path.endsWith("/auth/token") || path.endsWith("/auth/refresh"))) {
-            return new TierSpec("AUTH", "auth_token", props.getAuthPerMinute());
+        if ("POST".equalsIgnoreCase(method) && (path.endsWith("/auth/token")
+                || path.endsWith("/auth/refresh")
+                || path.endsWith("/auth/logout")
+                || path.endsWith("/auth/introspect"))) {
+            return new TierSpec("AUTH", "auth", props.getAuthPerMinute());
         }
         if (("POST".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method))
                 && path.contains("/change-password")) {
             return new TierSpec("AUTH_SENSITIVE", "change_password", props.getAuthPerMinute());
+        }
+        if (path.startsWith("/ai")) {
+            return new TierSpec("AI_ASSISTANT", "ai", props.getAuthPerMinute());
         }
         if (path.contains("/discounts/code/") || path.endsWith("/discounts/apply")) {
             return new TierSpec("VOUCHER_DISCOUNT", "voucher", props.getVoucherPerMinute());
@@ -162,12 +168,22 @@ public class RateLimitingFilter extends OncePerRequestFilter {
 
     private String getClientIp(HttpServletRequest request) {
         String remoteAddr = request.getRemoteAddr();
-        String xfHeader = request.getHeader("X-Forwarded-For");
-
-        // Anti-IP spoofing: only trust X-Forwarded-For when originating from local or private container reverse proxy
-        if (xfHeader != null && !xfHeader.isBlank() && !"unknown".equalsIgnoreCase(xfHeader)) {
-            if (isTrustedProxy(remoteAddr)) {
-                return xfHeader.split(",")[0].trim();
+        if (isTrustedProxy(remoteAddr)) {
+            // Prefer edge proxy X-Real-IP; otherwise take rightmost non-trusted hop (never client-spoofable split(",")[0])
+            String xRealIp = request.getHeader("X-Real-IP");
+            if (xRealIp != null && !xRealIp.isBlank() && !"unknown".equalsIgnoreCase(xRealIp) && !isTrustedProxy(xRealIp.trim())) {
+                return xRealIp.trim();
+            }
+            String xfHeader = request.getHeader("X-Forwarded-For");
+            if (xfHeader != null && !xfHeader.isBlank() && !"unknown".equalsIgnoreCase(xfHeader)) {
+                String[] parts = xfHeader.split(",");
+                for (int i = parts.length - 1; i >= 0; i--) {
+                    String candidate = parts[i].trim();
+                    if (!candidate.isEmpty() && !isTrustedProxy(candidate)) {
+                        return candidate;
+                    }
+                }
+                return parts[parts.length - 1].trim();
             }
         }
         return remoteAddr != null ? remoteAddr : "unknown";

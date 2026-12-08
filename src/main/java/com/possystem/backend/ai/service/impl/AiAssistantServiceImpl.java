@@ -63,11 +63,14 @@ public class AiAssistantServiceImpl implements AiAssistantService {
     public AiChatResponse chat(String userId, AiChatRequest request) {
         long startTime = System.currentTimeMillis();
 
-        // 1. Quota check
+        // 1. Quota check (daily + monthly)
         LocalDateTime startOfDay = LocalDate.now().atStartOfDay();
+        LocalDateTime startOfMonth = LocalDate.now().withDayOfMonth(1).atStartOfDay();
         long tokensUsedToday = usageLogRepository.sumTotalTokensByUserIdSince(userId, startOfDay);
-        if (tokensUsedToday >= dailyTokenLimit) {
-            log.warn("User {} exceeded daily AI token limit: {}/{}", userId, tokensUsedToday, dailyTokenLimit);
+        long tokensUsedThisMonth = usageLogRepository.sumTotalTokensByUserIdSince(userId, startOfMonth);
+        if (tokensUsedToday >= dailyTokenLimit || tokensUsedThisMonth >= monthlyTokenLimit) {
+            log.warn("User {} exceeded AI token limit (daily: {}/{}, monthly: {}/{})",
+                    userId, tokensUsedToday, dailyTokenLimit, tokensUsedThisMonth, monthlyTokenLimit);
             return buildQuotaExceededResponse(request.getConversationId(), userId, startTime);
         }
 

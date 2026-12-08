@@ -39,6 +39,10 @@ management:
       exposure:
         include: health,info
 
+app:
+  webhook:
+    secret: ${WEBHOOK_SECRET:test-webhook-secret-default-2026}
+
 logging:
   level:
     root: WARN

@@ -30,6 +30,8 @@ import com.possystem.backend.order.entity.Orders;
 import com.possystem.backend.order.repository.OrderRepository;
 import com.possystem.backend.payment.dto.*;
 import com.possystem.backend.payment.entity.Payment;
+import com.possystem.backend.payment.entity.PaymentRefund;
+import com.possystem.backend.payment.repository.PaymentRefundRepository;
 import com.possystem.backend.payment.repository.PaymentRepository;
 import com.possystem.backend.payment.service.PaymentService;
 import com.possystem.backend.payment.util.ThermalReceiptRenderer;
@@ -118,6 +120,9 @@ public class PaymentServiceImpl implements PaymentService {
     @lombok.experimental.NonFinal
     @Autowired(required = false)
     ProductRecipeRepository productRecipeRepository;
+    @lombok.experimental.NonFinal
+    @Autowired(required = false)
+    PaymentRefundRepository paymentRefundRepository;
 
     @PreAuthorize("hasRole('ADMIN') or hasRole('EMPLOYEE') or hasRole('MANAGE')")
     @Transactional
@@ -137,12 +142,20 @@ public class PaymentServiceImpl implements PaymentService {
         }
 
         // 0.1 IDEMPOTENCY KEY CHECK: Chống xử lý trùng lặp request
-        if (request.getIdempotencyKey() != null && !request.getIdempotencyKey().isBlank()) {
-            var existingIdempotent = paymentRepository.findByIdempotencyKey(request.getIdempotencyKey().trim());
+        String normalizedIdempotencyKey = (request.getIdempotencyKey() != null
+                && !request.getIdempotencyKey().isBlank())
+                        ? request.getIdempotencyKey().trim()
+                        : null;
+        if (normalizedIdempotencyKey != null) {
+            var existingIdempotent = paymentRepository.findByIdempotencyKey(normalizedIdempotencyKey);
             if (existingIdempotent.isPresent()) {
                 Payment p = existingIdempotent.get();
+                if (p.getOrder() == null || !p.getOrder().getId().equals(request.getOrderId())) {
+                    throw new AppException(ErrorCode.INVALID_REQUEST,
+                            "Idempotency key đã được sử dụng cho một đơn hàng khác");
+                }
                 log.warn("Idempotent payment detected for key {}. Returning existing record {}.",
-                        request.getIdempotencyKey(), p.getId());
+                        normalizedIdempotencyKey, p.getId());
                 PaymentResponse replay = paymentMapper.toPaymentResponse(p);
                 replay.setEarnedPoints(p.getEarnedPoints() != null ? p.getEarnedPoints() : 0);
                 replay.setUsedPoints(p.getUsedPoints() != null ? p.getUsedPoints() : 0);
@@ -150,8 +163,13 @@ public class PaymentServiceImpl implements PaymentService {
             }
         }
 
-        Orders order = orderRepository.findById(request.getOrderId())
+        Orders order = orderRepository.findByIdWithLock(request.getOrderId())
+                .or(() -> orderRepository.findById(request.getOrderId()))
                 .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
+
+        if (order.getStatus() == OrderStatus.CANCELED) {
+            throw new AppException(ErrorCode.CANNOT_CANCEL_ORDER, "Không thể thanh toán đơn hàng đã bị hủy");
+        }
 
         Payment existingPayment = paymentRepository.findByOrder_Id(order.getId());
         if (existingPayment != null) {
@@ -178,9 +196,10 @@ public class PaymentServiceImpl implements PaymentService {
                     .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
             Authentication preCheckAuth = SecurityContextHolder.getContext().getAuthentication();
-            String cashierName = (preCheckAuth != null && preCheckAuth.isAuthenticated() && preCheckAuth.getName() != null)
-                    ? preCheckAuth.getName()
-                    : null;
+            String cashierName = (preCheckAuth != null && preCheckAuth.isAuthenticated()
+                    && preCheckAuth.getName() != null)
+                            ? preCheckAuth.getName()
+                            : null;
 
             profile = ensureCustomerProfileForUser(user);
             if (profile != null) {
@@ -194,11 +213,17 @@ public class PaymentServiceImpl implements PaymentService {
         try {
             BigDecimal orderFinalAmount = order.getFinalAmount();
 
-            if (orderFinalAmount == null || orderFinalAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            boolean hasFullDiscount = order.getTotalPrice() != null
+                    && order.getTotalPrice().compareTo(BigDecimal.ZERO) > 0
+                    && order.getDiscountAmount() != null
+                    && order.getDiscountAmount().compareTo(order.getTotalPrice()) >= 0;
+            if (orderFinalAmount == null || orderFinalAmount.compareTo(BigDecimal.ZERO) < 0
+                    || (orderFinalAmount.compareTo(BigDecimal.ZERO) == 0 && !hasFullDiscount)) {
                 throw new AppException(ErrorCode.INVALID_ORDER_AMOUNT);
             }
 
-            // 1. Deterministic Pessimistic Locking on products (sorted IDs prevent cross-order deadlocks)
+            // 1. Deterministic Pessimistic Locking on products (sorted IDs prevent
+            // cross-order deadlocks)
             Set<String> productIds = order.getOrderDetails().stream()
                     .map(detail -> detail.getProduct().getId())
                     .collect(Collectors.toCollection(java.util.TreeSet::new));
@@ -330,6 +355,8 @@ public class PaymentServiceImpl implements PaymentService {
 
                 if (earnedPoints > 0) {
                     lockedProfile.setLoyaltyPoints(lockedProfile.getLoyaltyPoints() + earnedPoints);
+                    lockedProfile
+                            .setMembershipLevel(resolveMembershipTierAfterAdjustment(lockedProfile.getLoyaltyPoints()));
                     customerProfileRepository.save(lockedProfile);
 
                     LoyaltyTransaction earnTx = LoyaltyTransaction.builder()
@@ -367,7 +394,7 @@ public class PaymentServiceImpl implements PaymentService {
                     .status(PaymentStatus.SUCCESS)
                     .paymentDate(LocalDateTime.now())
                     .transactionId(generateTransactionId())
-                    .idempotencyKey(request.getIdempotencyKey())
+                    .idempotencyKey(normalizedIdempotencyKey)
                     .terminalId(effectiveTerminalId)
                     .note(request.getNote())
                     .earnedPoints(earnedPoints)
@@ -418,7 +445,8 @@ public class PaymentServiceImpl implements PaymentService {
             if (!ingredientRequiredQtyMap.isEmpty()) {
                 for (Map.Entry<String, BigDecimal> entry : ingredientRequiredQtyMap.entrySet()) {
                     Product ing = lockedIngredientMap.get(entry.getKey());
-                    if (ing == null) continue;
+                    if (ing == null)
+                        continue;
                     int beforeStock = ing.getStock();
                     int wholeUnitsDeducted = ing.deductIngredientRecipeQuantity(entry.getValue());
                     productRepository.save(ing);
@@ -467,9 +495,10 @@ public class PaymentServiceImpl implements PaymentService {
             response.setUsedPoints(actualUsedPoints);
 
             Authentication currentAuth = SecurityContextHolder.getContext().getAuthentication();
-            String cashierUsername = (currentAuth != null && currentAuth.isAuthenticated() && currentAuth.getName() != null)
-                    ? currentAuth.getName()
-                    : null;
+            String cashierUsername = (currentAuth != null && currentAuth.isAuthenticated()
+                    && currentAuth.getName() != null)
+                            ? currentAuth.getName()
+                            : null;
             String actorName = cashierUsername != null ? cashierUsername : "Guest";
 
             if (orderMapper != null) {
@@ -639,28 +668,45 @@ public class PaymentServiceImpl implements PaymentService {
         if (outboxPublisher == null || order == null || user == null) {
             return;
         }
-        try {
-            Map<String, Object> fraudPayload = new java.util.LinkedHashMap<>();
-            fraudPayload.put("actor", cashierUsername != null ? cashierUsername : "SYSTEM");
-            fraudPayload.put("cashier", cashierUsername != null ? cashierUsername : "SYSTEM");
-            fraudPayload.put("ruleCode", ruleCode);
-            fraudPayload.put("attemptCount", attemptCount);
-            fraudPayload.put("limit", limit);
-            fraudPayload.put("userId", user.getId());
-            fraudPayload.put("userPhone", user.getPhone());
-            fraudPayload.put("customerName", user.getFullName());
-            fraudPayload.put("orderId", order.getId());
-            fraudPayload.put("orderCode", order.getOrderCode());
-            outboxPublisher.publishFailureInNewTransaction(
-                    "LOYALTY",
-                    user.getId(),
-                    PosEventType.LOYALTY_FRAUD_SUSPECTED,
-                    "user:" + user.getId(),
-                    order.getOrderCode(),
-                    fraudPayload);
-        } catch (Exception loggingEx) {
-            log.warn("Could not record LoyaltyFraudSuspected event for order {}: {}", order.getId(),
-                    loggingEx.getMessage());
+        Map<String, Object> fraudPayload = new java.util.LinkedHashMap<>();
+        fraudPayload.put("actor", cashierUsername != null ? cashierUsername : "SYSTEM");
+        fraudPayload.put("cashier", cashierUsername != null ? cashierUsername : "SYSTEM");
+        fraudPayload.put("ruleCode", ruleCode);
+        fraudPayload.put("attemptCount", attemptCount);
+        fraudPayload.put("limit", limit);
+        fraudPayload.put("userId", user.getId());
+        fraudPayload.put("userPhone", user.getPhone());
+        fraudPayload.put("customerName", user.getFullName());
+        fraudPayload.put("orderId", order.getId());
+        fraudPayload.put("orderCode", order.getOrderCode());
+
+        Runnable dispatch = () -> outboxPublisher.publishFailureInNewTransaction(
+                "LOYALTY",
+                user.getId(),
+                PosEventType.LOYALTY_FRAUD_SUSPECTED,
+                "user:" + user.getId(),
+                order.getOrderCode(),
+                fraudPayload);
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCompletion(int status) {
+                            try {
+                                dispatch.run();
+                            } catch (Exception loggingEx) {
+                                log.warn("Could not record LoyaltyFraudSuspected event for order {}: {}", order.getId(),
+                                        loggingEx.getMessage());
+                            }
+                        }
+                    });
+        } else {
+            try {
+                dispatch.run();
+            } catch (Exception loggingEx) {
+                log.warn("Could not record LoyaltyFraudSuspected event for order {}: {}", order.getId(),
+                        loggingEx.getMessage());
+            }
         }
     }
 
@@ -668,22 +714,39 @@ public class PaymentServiceImpl implements PaymentService {
         if (outboxPublisher == null || order == null) {
             return;
         }
-        try {
-            Map<String, Object> failPayload = new java.util.LinkedHashMap<>();
-            failPayload.put("orderId", order.getId());
-            failPayload.put("orderCode", order.getOrderCode());
-            failPayload.put("method", method != null ? method.name() : null);
-            failPayload.put("reason", reason != null ? reason : "Payment processing failed");
-            outboxPublisher.publishFailureInNewTransaction(
-                    "PAYMENT",
-                    order.getId(),
-                    PosEventType.PAYMENT_FAILED,
-                    "order:" + order.getId(),
-                    order.getOrderCode(),
-                    failPayload);
-        } catch (Exception loggingEx) {
-            log.warn("Could not record PaymentFailed outbox event for order {}: {}", order.getId(),
-                    loggingEx.getMessage());
+        Map<String, Object> failPayload = new java.util.LinkedHashMap<>();
+        failPayload.put("orderId", order.getId());
+        failPayload.put("orderCode", order.getOrderCode());
+        failPayload.put("method", method != null ? method.name() : null);
+        failPayload.put("reason", reason != null ? reason : "Payment processing failed");
+
+        Runnable dispatch = () -> outboxPublisher.publishFailureInNewTransaction(
+                "PAYMENT",
+                order.getId(),
+                PosEventType.PAYMENT_FAILED,
+                "order:" + order.getId(),
+                order.getOrderCode(),
+                failPayload);
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCompletion(int status) {
+                            try {
+                                dispatch.run();
+                            } catch (Exception loggingEx) {
+                                log.warn("Could not record PaymentFailed outbox event for order {}: {}", order.getId(),
+                                        loggingEx.getMessage());
+                            }
+                        }
+                    });
+        } else {
+            try {
+                dispatch.run();
+            } catch (Exception loggingEx) {
+                log.warn("Could not record PaymentFailed outbox event for order {}: {}", order.getId(),
+                        loggingEx.getMessage());
+            }
         }
     }
 
@@ -843,12 +906,34 @@ public class PaymentServiceImpl implements PaymentService {
     @Transactional
     public PaymentResponse refundItems(String paymentId, RefundRequest request) {
 
-        Payment payment = paymentRepository.findById(paymentId)
+        Payment payment = paymentRepository.findByIdWithLock(paymentId)
+                .or(() -> paymentRepository.findById(paymentId))
                 .orElseThrow(() -> new AppException(ErrorCode.PAYMENT_NOT_FOUND));
+
+        Authentication refundAuth = SecurityContextHolder.getContext().getAuthentication();
+        boolean isManagerOrAdmin = refundAuth != null && refundAuth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority())
+                        || "ADMIN".equals(a.getAuthority())
+                        || "ROLE_MANAGE".equals(a.getAuthority())
+                        || "MANAGE".equals(a.getAuthority()));
+        if (!isManagerOrAdmin && payment.getMethod() != PaymentMethod.CASH) {
+            throw new AppException(ErrorCode.UNAUTHORIZED,
+                    "Chỉ Quản lý (MANAGE/ADMIN) mới có quyền hoàn trả giao dịch không phải tiền mặt");
+        }
 
         if (payment.getStatus() == PaymentStatus.REFUNDED || payment.getStatus() == PaymentStatus.FAILED) {
             throw new AppException(ErrorCode.PAYMENT_NOT_REFUNDABLE,
                     "Giao dịch này đã hoàn tiền toàn bộ hoặc không ở trạng thái hợp lệ để hoàn trả.");
+        }
+
+        // Lock CustomerProfile BEFORE Product/Ingredient locks to match createPayment's
+        // global lock order (no AB-BA deadlock)
+        CustomerProfile lockedCustomerProfileForRefund = null;
+        if (payment.getUser() != null && payment.getUser().getCustomerProfile() != null
+                && payment.getUser().getCustomerProfile().getId() != null) {
+            String cpId = payment.getUser().getCustomerProfile().getId();
+            lockedCustomerProfileForRefund = customerProfileRepository.findByIdWithLock(cpId)
+                    .orElse(payment.getUser().getCustomerProfile());
         }
 
         Orders order = payment.getOrder();
@@ -890,18 +975,20 @@ public class PaymentServiceImpl implements PaymentService {
             BigDecimal itemRefund = snapshotUnitPrice.multiply(BigDecimal.valueOf(itemReq.getQuantity()));
             grossRefundAmount = grossRefundAmount.add(itemRefund);
 
-            // Trả lại stock an toàn và ghi nhận StockMovement (hỗ trợ món chế biến hoàn nguyên liệu)
+            // Trả lại stock an toàn và ghi nhận StockMovement (hỗ trợ món chế biến hoàn
+            // nguyên liệu)
             Product product = productRepository.findByIdWithLock(detail.getProduct().getId())
                     .orElse(detail.getProduct());
             List<ProductRecipe> productRecipes = (productRecipeRepository != null
                     && product.getProductType() == ProductType.PREPARED)
-                    ? productRecipeRepository.findByProduct_Id(product.getId())
-                    : List.of();
+                            ? productRecipeRepository.findByProduct_Id(product.getId())
+                            : List.of();
 
             if (!productRecipes.isEmpty()) {
                 Map<String, BigDecimal> ingRestoreQty = new java.util.TreeMap<>();
                 for (ProductRecipe r : productRecipes) {
-                    if (r.getIngredient() == null || r.getIngredient().getId() == null) continue;
+                    if (r.getIngredient() == null || r.getIngredient().getId() == null)
+                        continue;
                     ingRestoreQty.merge(
                             r.getIngredient().getId(),
                             r.getQuantityRequired().multiply(BigDecimal.valueOf(itemReq.getQuantity())),
@@ -915,7 +1002,8 @@ public class PaymentServiceImpl implements PaymentService {
                 }
                 for (Map.Entry<String, BigDecimal> ingEntry : ingRestoreQty.entrySet()) {
                     Product ing = lockedIngredients.get(ingEntry.getKey());
-                    if (ing == null) continue;
+                    if (ing == null)
+                        continue;
                     int beforeIngStock = ing.getStock();
                     int wholeRestored = ing.restoreIngredientRecipeQuantity(ingEntry.getValue());
                     productRepository.save(ing);
@@ -996,14 +1084,16 @@ public class PaymentServiceImpl implements PaymentService {
 
         orderRepository.save(order);
 
-        BigDecimal alreadyTotalRefunded = payment.getTotalRefunded() != null ? payment.getTotalRefunded() : BigDecimal.ZERO;
+        BigDecimal alreadyTotalRefunded = payment.getTotalRefunded() != null ? payment.getTotalRefunded()
+                : BigDecimal.ZERO;
         BigDecimal paidAmount = payment.getAmount() != null ? payment.getAmount() : BigDecimal.ZERO;
         BigDecimal remainingRefundableMoney = paidAmount.subtract(alreadyTotalRefunded).max(BigDecimal.ZERO);
 
         boolean allItemsFullyRefunded = order.getOrderDetails().stream()
                 .allMatch(d -> d.getRefundedQuantity() >= (d.getQuantity() != null ? d.getQuantity() : 0));
 
-        // Prorate net refund proportionally when voucher / loyalty point discount was applied
+        // Prorate net refund proportionally when voucher / loyalty point discount was
+        // applied
         BigDecimal refundAmount;
         if (allItemsFullyRefunded) {
             refundAmount = remainingRefundableMoney;
@@ -1049,7 +1139,22 @@ public class PaymentServiceImpl implements PaymentService {
         payment = paymentRepository.save(payment);
         final String savedPaymentId = payment.getId();
 
-        // Claw back loyalty points proportional to the refunded share so points cannot be farmed via refunds
+        if (paymentRefundRepository != null && refundAmount.compareTo(BigDecimal.ZERO) > 0) {
+            String refundActor = refundAuth != null && refundAuth.isAuthenticated() ? refundAuth.getName() : "SYSTEM";
+            paymentRefundRepository.save(PaymentRefund.builder()
+                    .paymentId(savedPaymentId)
+                    .orderId(order.getId())
+                    .refundAmount(refundAmount)
+                    .refundMethod(payment.getMethod() != null ? payment.getMethod() : PaymentMethod.CASH)
+                    .terminalId(payment.getTerminalId())
+                    .refundedBy(refundActor)
+                    .reason(request.getReason())
+                    .refundDate(LocalDateTime.now())
+                    .build());
+        }
+
+        // Claw back loyalty points proportional to the refunded share so points cannot
+        // be farmed via refunds
         if (payment.getUser() != null && payment.getEarnedPoints() != null && payment.getEarnedPoints() > 0
                 && paidAmount.compareTo(BigDecimal.ZERO) > 0 && refundAmount.compareTo(BigDecimal.ZERO) > 0) {
             int earned = payment.getEarnedPoints();
@@ -1073,9 +1178,13 @@ public class PaymentServiceImpl implements PaymentService {
                 }
             }
             int deltaRevoke = Math.max(0, targetCumulativeRevoked - previouslyRevoked);
-            CustomerProfile cp = payment.getUser().getCustomerProfile();
+            CustomerProfile cp = lockedCustomerProfileForRefund != null
+                    ? lockedCustomerProfileForRefund
+                    : payment.getUser().getCustomerProfile();
             if (deltaRevoke > 0 && cp != null && cp.getId() != null) {
-                CustomerProfile lockedCp = customerProfileRepository.findByIdWithLock(cp.getId()).orElse(cp);
+                CustomerProfile lockedCp = lockedCustomerProfileForRefund != null
+                        ? lockedCustomerProfileForRefund
+                        : customerProfileRepository.findByIdWithLock(cp.getId()).orElse(cp);
                 int actualDeducted = Math.min(deltaRevoke, Math.max(0, lockedCp.getLoyaltyPoints()));
                 if (actualDeducted > 0) {
                     int newBalance = lockedCp.getLoyaltyPoints() - actualDeducted;
@@ -1344,10 +1453,14 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     private String resolveMembershipTierAfterAdjustment(int points) {
-        if (points >= 2000) return "PLATINUM";
-        if (points >= 500) return "GOLD";
-        if (points >= 100) return "SILVER";
-        if (points > 0) return "MEMBER";
+        if (points >= 2000)
+            return "PLATINUM";
+        if (points >= 500)
+            return "GOLD";
+        if (points >= 100)
+            return "SILVER";
+        if (points > 0)
+            return "MEMBER";
         return "NONE";
     }
 
@@ -1378,10 +1491,8 @@ public class PaymentServiceImpl implements PaymentService {
 
     private void ensureCustomerRole(User user) {
         boolean alreadyCustomer = user.getRoles() != null && user.getRoles().stream()
-                .anyMatch(r -> r.getName() != null && (
-                        "CUSTOMER".equalsIgnoreCase(r.getName())
-                                || "ROLE_CUSTOMER".equalsIgnoreCase(r.getName())
-                ));
+                .anyMatch(r -> r.getName() != null && ("CUSTOMER".equalsIgnoreCase(r.getName())
+                        || "ROLE_CUSTOMER".equalsIgnoreCase(r.getName())));
         if (alreadyCustomer || roleRepository == null) {
             return;
         }

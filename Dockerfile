@@ -15,7 +15,7 @@ RUN mvn clean package -DskipTests -Pprod
 # ==========================================
 # Stage 2: Production Minimal JRE Runtime
 # ==========================================
-FROM eclipse-temurin:17-jre-alpine
+FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
 
 # Set timezone to Asia/Ho_Chi_Minh and install wget for healthcheck

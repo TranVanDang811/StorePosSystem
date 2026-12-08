@@ -23,6 +23,10 @@ public class ImportOrderDetail {
     int confirmedQuantity;
     BigDecimal importPrice;
 
+    @Version
+    @Builder.Default
+    Long version = 0L;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "import_order_id")
     ImportOrder importOrder;

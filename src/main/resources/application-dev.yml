@@ -44,12 +44,14 @@ management:
     sampling:
       probability: ${TRACE_SAMPLING_PROBABILITY:0.1}
 
+app:
+  webhook:
+    secret: ${WEBHOOK_SECRET:dev-pos-webhook-hmac-secret-change-in-prod}
+  catalog:
+    init-enabled: ${APP_CATALOG_INIT_ENABLED:false}
+
 logging:
   level:
     root: INFO
     com.possystem.backend: ${LOG_LEVEL:INFO}
     org.hibernate.SQL: ${HIBERNATE_SQL_LOG_LEVEL:WARN}
-
-app:
-  catalog:
-    init-enabled: ${APP_CATALOG_INIT_ENABLED:false}

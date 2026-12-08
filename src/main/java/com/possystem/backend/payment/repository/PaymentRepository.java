@@ -3,10 +3,12 @@ package com.possystem.backend.payment.repository;
 import com.possystem.backend.common.enums.PaymentMethod;
 import com.possystem.backend.common.enums.PaymentStatus;
 import com.possystem.backend.payment.entity.Payment;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -14,9 +16,14 @@ import org.springframework.stereotype.Repository;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface PaymentRepository extends JpaRepository<Payment, String> {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM Payment p WHERE p.id = :id")
+    Optional<Payment> findByIdWithLock(@Param("id") String id);
+
     Payment findByOrder_Id(String orderId);
     List<Payment> findByOrder_IdIn(java.util.Collection<String> orderIds);
 
@@ -29,7 +36,7 @@ public interface PaymentRepository extends JpaRepository<Payment, String> {
 SELECT COALESCE(SUM(p.amount - COALESCE(p.totalRefunded, 0)), 0)
 FROM Payment p
 WHERE p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED')
-AND p.paymentDate BETWEEN :start AND :end
+AND p.paymentDate >= :start AND p.paymentDate < :end
 """)
     BigDecimal getRevenueBetween(LocalDateTime start, LocalDateTime end);
 
@@ -43,10 +50,9 @@ GROUP BY FUNCTION('DATE', p.paymentDate)
     List<Object[]> getDailyRevenueBetween(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
 
     @Query("""
-SELECT COALESCE(SUM(COALESCE(p.totalRefunded, 0)), 0)
-FROM Payment p
-WHERE p.status IN ('PARTIALLY_REFUNDED', 'REFUNDED')
-AND p.paymentDate BETWEEN :start AND :end
+SELECT COALESCE(SUM(pr.refundAmount), 0)
+FROM PaymentRefund pr
+WHERE pr.refundDate >= :start AND pr.refundDate < :end
 """)
     BigDecimal getTotalRefundBetween(LocalDateTime start, LocalDateTime end);
 
@@ -54,7 +60,7 @@ AND p.paymentDate BETWEEN :start AND :end
 SELECT p.method, COALESCE(SUM(p.amount - COALESCE(p.totalRefunded, 0)), 0)
 FROM Payment p
 WHERE p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED')
-AND p.paymentDate BETWEEN :start AND :end
+AND p.paymentDate >= :start AND p.paymentDate < :end
 GROUP BY p.method
 """)
     List<Object[]> getRevenueByMethodBetween(LocalDateTime start, LocalDateTime end);
@@ -133,21 +139,19 @@ AND (:terminalId IS NULL OR p.terminalId = :terminalId)
     long countCustomersByTerminal(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end, @Param("terminalId") String terminalId);
 
     @Query("""
-SELECT COALESCE(SUM(p.totalRefunded), 0)
-FROM Payment p
-WHERE p.method = 'CASH'
-AND p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED')
-AND p.paymentDate BETWEEN :start AND :end
+SELECT COALESCE(SUM(pr.refundAmount), 0)
+FROM PaymentRefund pr
+WHERE pr.refundMethod = com.possystem.backend.common.enums.PaymentMethod.CASH
+AND pr.refundDate >= :start AND pr.refundDate < :end
 """)
     BigDecimal sumCashRefunds(LocalDateTime start, LocalDateTime end);
 
     @Query("""
-SELECT COALESCE(SUM(p.totalRefunded), 0)
-FROM Payment p
-WHERE p.method = 'CASH'
-AND p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED')
-AND p.paymentDate BETWEEN :start AND :end
-AND (:terminalId IS NULL OR p.terminalId = :terminalId)
+SELECT COALESCE(SUM(pr.refundAmount), 0)
+FROM PaymentRefund pr
+WHERE pr.refundMethod = com.possystem.backend.common.enums.PaymentMethod.CASH
+AND pr.refundDate >= :start AND pr.refundDate < :end
+AND (:terminalId IS NULL OR pr.terminalId = :terminalId)
 """)
     BigDecimal sumCashRefundsByTerminal(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end, @Param("terminalId") String terminalId);
 

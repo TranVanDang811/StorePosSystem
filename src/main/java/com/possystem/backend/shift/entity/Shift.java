@@ -73,4 +73,8 @@ public class Shift {
 
     @Enumerated(EnumType.STRING)
     ShiftStatus status;
+
+    @Version
+    @Builder.Default
+    Long version = 0L;
 }

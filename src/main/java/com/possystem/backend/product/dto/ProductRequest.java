@@ -55,5 +55,10 @@ public class ProductRequest {
     ProductStatus status;
     String categoryName;
     String supplierName;
+
+    @jakarta.validation.constraints.Pattern(
+            regexp = "^$|^https?://[\\S]+$",
+            message = "URL ảnh phải bắt đầu bằng http:// hoặc https://"
+    )
     String imageUrl;
 }

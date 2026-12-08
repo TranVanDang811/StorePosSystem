@@ -228,7 +228,11 @@ public class ImportOrderController {
         @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
         public ResponseEntity<InputStreamResource> exportSinglePurchaseOrder(@PathVariable String id) {
                 ByteArrayInputStream in = importOrderService.exportPurchaseOrderToExcel(id);
-                String shortId = id != null && id.length() > 8 ? id.substring(0, 8).toUpperCase() : String.valueOf(id);
+                String rawShort = id != null && id.length() > 8 ? id.substring(0, 8).toUpperCase() : String.valueOf(id);
+                String shortId = rawShort.replaceAll("[^A-Za-z0-9_-]", "");
+                if (shortId.isEmpty()) {
+                        shortId = "ORDER";
+                }
 
                 HttpHeaders headers = new HttpHeaders();
                 headers.add("Content-Disposition", "attachment; filename=purchase-order-" + shortId + ".xlsx");

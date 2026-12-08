@@ -28,6 +28,20 @@ public final class ImportOrderExcelExporter {
     private ImportOrderExcelExporter() {
     }
 
+    /**
+     * Mitigates CWE-1236 (CSV/Spreadsheet formula injection) if exported .xlsx cells are re-saved as CSV.
+     */
+    private static String safeCell(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        char first = raw.charAt(0);
+        if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r') {
+            return "'" + raw;
+        }
+        return raw;
+    }
+
     public static ByteArrayInputStream exportToExcel(List<ImportOrder> orders) {
         try (Workbook workbook = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             Sheet sheet = workbook.createSheet("Import Orders");
@@ -55,8 +69,8 @@ public final class ImportOrderExcelExporter {
             int rowIdx = 1;
             for (ImportOrder order : orders) {
                 Row row = sheet.createRow(rowIdx++);
-                row.createCell(0).setCellValue(order.getId() != null ? order.getId() : "");
-                row.createCell(1).setCellValue(order.getSupplier() != null ? order.getSupplier().getName() : "");
+                row.createCell(0).setCellValue(safeCell(order.getId()));
+                row.createCell(1).setCellValue(safeCell(order.getSupplier() != null ? order.getSupplier().getName() : ""));
                 row.createCell(2).setCellValue(order.getImportDate() != null ? order.getImportDate().format(formatter) : "");
                 row.createCell(3).setCellValue(order.getImportUpdateDate() != null ? order.getImportUpdateDate().format(formatter) : "");
                 row.createCell(4).setCellValue(order.getStatus() != null ? order.getStatus().name() : "");
@@ -65,7 +79,7 @@ public final class ImportOrderExcelExporter {
                 row.createCell(7).setCellValue(order.getTotalConfirmedQuantity());
                 row.createCell(8).setCellValue(order.getTotalPrice() != null ? order.getTotalPrice().doubleValue() : 0.0);
                 row.createCell(9).setCellValue(order.getActualTotalPrice() != null ? order.getActualTotalPrice().doubleValue() : 0.0);
-                row.createCell(10).setCellValue(order.getNote() != null ? order.getNote() : "");
+                row.createCell(10).setCellValue(safeCell(order.getNote()));
             }
 
             for (int i = 0; i < columns.length; i++) {
@@ -101,12 +115,12 @@ public final class ImportOrderExcelExporter {
             titleCell.setCellStyle(boldStyle);
 
             Supplier supplier = order.getSupplier();
-            sheet.createRow(1).createCell(0).setCellValue("Mã phiếu: " + (order.getId() != null ? order.getId() : ""));
-            sheet.createRow(2).createCell(0).setCellValue("Nhà cung cấp: " + (supplier != null ? supplier.getName() : "")
-                    + (supplier != null && supplier.getPhone() != null ? " - ĐT: " + supplier.getPhone() : ""));
+            sheet.createRow(1).createCell(0).setCellValue(safeCell("Mã phiếu: " + (order.getId() != null ? order.getId() : "")));
+            sheet.createRow(2).createCell(0).setCellValue(safeCell("Nhà cung cấp: " + (supplier != null ? supplier.getName() : "")
+                    + (supplier != null && supplier.getPhone() != null ? " - ĐT: " + supplier.getPhone() : "")));
             sheet.createRow(3).createCell(0).setCellValue("Ngày tạo: "
                     + (order.getImportDate() != null ? order.getImportDate().format(formatter) : ""));
-            sheet.createRow(4).createCell(0).setCellValue("Ghi chú: " + (order.getNote() != null ? order.getNote() : ""));
+            sheet.createRow(4).createCell(0).setCellValue(safeCell("Ghi chú: " + (order.getNote() != null ? order.getNote() : "")));
 
             String[] columns = {
                     "STT", "Mã SP", "Tên mặt hàng", "ĐVT", "SL Đặt", "Đơn giá (VNĐ)", "Thành tiền (VNĐ)"
@@ -126,12 +140,9 @@ public final class ImportOrderExcelExporter {
                     BigDecimal unitPrice = detail.getImportPrice() != null ? detail.getImportPrice() : BigDecimal.ZERO;
                     BigDecimal lineTotal = unitPrice.multiply(BigDecimal.valueOf(detail.getQuantity()));
                     row.createCell(0).setCellValue(stt++);
-                    row.createCell(1).setCellValue(detail.getProduct() != null && detail.getProduct().getProductCode() != null
-                            ? detail.getProduct().getProductCode() : "");
-                    row.createCell(2).setCellValue(detail.getProduct() != null && detail.getProduct().getName() != null
-                            ? detail.getProduct().getName() : "");
-                    row.createCell(3).setCellValue(detail.getProduct() != null && detail.getProduct().getUnit() != null
-                            ? detail.getProduct().getUnit() : "");
+                    row.createCell(1).setCellValue(safeCell(detail.getProduct() != null ? detail.getProduct().getProductCode() : ""));
+                    row.createCell(2).setCellValue(safeCell(detail.getProduct() != null ? detail.getProduct().getName() : ""));
+                    row.createCell(3).setCellValue(safeCell(detail.getProduct() != null ? detail.getProduct().getUnit() : ""));
                     row.createCell(4).setCellValue(detail.getQuantity());
                     row.createCell(5).setCellValue(unitPrice.doubleValue());
                     row.createCell(6).setCellValue(lineTotal.doubleValue());

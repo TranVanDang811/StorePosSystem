@@ -104,7 +104,7 @@ class SecurityHardeningIntegrationTest {
                         .header("X-Webhook-Signature", signature)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
-                .andExpect(status().isOk())
+                .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.result.success").value(false));
     }
 }

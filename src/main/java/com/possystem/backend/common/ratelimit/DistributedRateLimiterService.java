@@ -164,6 +164,9 @@ public class DistributedRateLimiterService {
         if (localBuckets.size() > 5000) {
             long staleCutoff = System.currentTimeMillis() - 180_000L;
             localBuckets.entrySet().removeIf(e -> e.getValue().lastRefillMs < staleCutoff);
+            if (localBuckets.size() >= 10000) {
+                localBuckets.clear();
+            }
         }
         LocalTokenBucket bucket = localBuckets.computeIfAbsent(bucketKey, k -> new LocalTokenBucket(capacity));
         return bucket.tryConsume(capacity, refillPerMs);

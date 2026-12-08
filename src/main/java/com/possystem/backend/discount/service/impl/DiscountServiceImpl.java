@@ -69,6 +69,9 @@ public class DiscountServiceImpl implements DiscountService {
 
         int updatedCount = 0;
         for (Discount discount : discounts) {
+            if (discount.isManuallyDisabled()) {
+                continue;
+            }
             boolean shouldBeActive = isActive(discount.getStartDate(), discount.getEndDate());
 
             if (discount.isActive() != shouldBeActive) {
@@ -88,17 +91,22 @@ public class DiscountServiceImpl implements DiscountService {
     @PreAuthorize("hasRole('ADMIN') or hasRole('MANAGE')")
     @Transactional
     public DiscountResponse createDiscount(DiscountRequest request) {
+        String cleanCode = request.getCode().trim();
+        if (discountRepository.findByCode(cleanCode).isPresent()) {
+            throw new AppException(ErrorCode.DUPLICATE_RESOURCE, "Mã khuyến mãi đã tồn tại: " + cleanCode);
+        }
         Discount discount = new Discount();
 
         discount.setName(request.getName());
         discount.setStartDate(request.getStartDate());
         discount.setEndDate(request.getEndDate());
-        discount.setCode(request.getCode());
+        discount.setCode(cleanCode);
         discount.setValue(request.getValue());
         discount.setUsageLimit(request.getUsageLimit());
 
         boolean timeValid = isActive(discount.getStartDate(), discount.getEndDate());
         discount.setActive(request.isActive() && timeValid);
+        discount.setManuallyDisabled(!request.isActive());
 
         Discount savedDiscount = discountRepository.save(discount);
         if (cacheInvalidationService != null) {
@@ -182,9 +190,7 @@ public class DiscountServiceImpl implements DiscountService {
         Discount discount = discountRepository.findByCode(code)
                 .orElseThrow(() -> new AppException(ErrorCode.COUPON_NOT_EXISTS, code));
 
-        // Kiểm tra ngày hết hạn
-        LocalDateTime now = LocalDateTime.now();
-        if (discount.getStartDate().isAfter(now) || discount.getEndDate().isBefore(now)) {
+        if (!discount.isCurrentlyValid()) {
             throw new AppException(ErrorCode.COUPON_INVALID);
         }
 
@@ -284,6 +290,8 @@ public class DiscountServiceImpl implements DiscountService {
             }
         } else {
             log.warn("Discount code {} is no longer valid at payment time for order {}", discountCode, order.getOrderCode());
+            throw new AppException(ErrorCode.COUPON_INVALID,
+                    "Mã giảm giá " + discountCode + " đã hết lượt sử dụng hoặc hết hạn");
         }
     }
 
@@ -310,7 +318,7 @@ public class DiscountServiceImpl implements DiscountService {
         // Nếu giảm vượt quá tiền đơn
         if (requestedDiscount.compareTo(orderAmount) > 0) {
             discountAmount = orderAmount;
-            actualUsedPoints = orderAmount.divide(POINT_VALUE, 0, RoundingMode.CEILING).intValue();
+            actualUsedPoints = orderAmount.divide(POINT_VALUE, 0, RoundingMode.FLOOR).intValue();
         } else {
             discountAmount = requestedDiscount;
             actualUsedPoints = requestUsedPoints;

@@ -26,13 +26,13 @@ public class OutboxEvent {
     @GeneratedValue(strategy = GenerationType.UUID)
     String id;
 
-    @Column(name = "aggregate_type", nullable = false, length = 50)
+    @Column(name = "aggregate_type", nullable = false, length = 100)
     String aggregateType;
 
-    @Column(name = "aggregate_id", nullable = false, length = 64)
+    @Column(name = "aggregate_id", nullable = false, length = 100)
     String aggregateId;
 
-    @Column(name = "event_type", nullable = false, length = 64)
+    @Column(name = "event_type", nullable = false, length = 100)
     String eventType;
 
     @Column(name = "event_version", nullable = false, length = 20)
@@ -48,7 +48,7 @@ public class OutboxEvent {
     @Column(name = "trace_parent", length = 128)
     String traceParent;
 
-    @Column(columnDefinition = "TEXT", nullable = false)
+    @Column(columnDefinition = "LONGTEXT", nullable = false)
     String payload;
 
     @Enumerated(EnumType.STRING)

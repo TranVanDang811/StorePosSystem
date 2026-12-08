@@ -52,6 +52,8 @@ public class AuthenticationServiceImpl implements AuthenticationService {
     @Autowired(required = false)
     JwtValidationCacheService jwtValidationCacheService;
 
+    private static final String DUMMY_BCRYPT_HASH = "$2a$10$7EqJtq98hPqEX7fNZaFWoOHiJ4kQ4m3nZ7jM4mW7c1L/m2N2G5G2K";
+
     @NonFinal
     @Value("${jwt.signerKey}") // goi tu yaml
     protected String signerKey;
@@ -66,10 +68,29 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
     // Xác thực token và kiểm tra tính hợp lệ
     public IntrospectResponse introspect(IntrospectRequest request) {
-        var token = request.getToken();
+        String token = request != null ? request.getToken() : null;
+        if (token == null || token.isBlank()) {
+            return IntrospectResponse.builder().valid(false).build();
+        }
 
         try {
-            verifyToken(token, false);
+            SignedJWT signedJWT = verifyToken(token, false);
+            String username = signedJWT.getJWTClaimsSet().getSubject();
+            if (username == null || username.isBlank()) {
+                return IntrospectResponse.builder().valid(false).build();
+            }
+            var user = userRepository.findByUsername(username).orElse(null);
+            if (user == null || (user.getStatus() != null && user.getStatus() != UserStatus.ACTIVE)) {
+                return IntrospectResponse.builder().valid(false).build();
+            }
+            if (user.getPasswordChangedAt() != null) {
+                long userPwdTs = user.getPasswordChangedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+                Object pwdTsObj = signedJWT.getJWTClaimsSet().getClaim("pwd_ts");
+                long tokenPwdTs = (pwdTsObj instanceof Number number) ? number.longValue() : 0L;
+                if (tokenPwdTs < (userPwdTs - 1000)) {
+                    return IntrospectResponse.builder().valid(false).build();
+                }
+            }
         } catch (Exception e) {
             return IntrospectResponse.builder().valid(false).build();
         }
@@ -78,19 +99,23 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
     // Xác thực user và tạo JWT nếu hợp lệ
     public AuthenticationResponse authenticate(AuthenticationRequest request) {
-        var user = userRepository
-                .findByUsername(request.getUsername())
-                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND, "Tài khoản không tồn tại hoặc chưa được đăng ký"));
+        var userOpt = userRepository.findByUsername(request.getUsername());
+        if (userOpt.isEmpty()) {
+            // Equalize BCrypt timing and prevent username enumeration
+            passwordEncoder.matches(request.getPassword(), DUMMY_BCRYPT_HASH);
+            throw new AppException(ErrorCode.UNAUTHENTICATED, "Sai tên đăng nhập hoặc mật khẩu. Vui lòng kiểm tra lại!");
+        }
+
+        var user = userOpt.get();
+        boolean authenticated = passwordEncoder.matches(request.getPassword(), user.getPassword());
+        if (!authenticated) {
+            throw new AppException(ErrorCode.UNAUTHENTICATED, "Sai tên đăng nhập hoặc mật khẩu. Vui lòng kiểm tra lại!");
+        }
 
         if (user.getStatus() != null && user.getStatus() != UserStatus.ACTIVE) {
             log.warn("Login attempt for deactivated user: {}", request.getUsername());
-            throw new AppException(ErrorCode.UNAUTHENTICATED, "Tài khoản của bạn đã bị vô hiệu hóa hoặc ngừng hoạt động");
-        }
-
-        boolean authenticated = passwordEncoder.matches(request.getPassword(), user.getPassword());
-
-        if (!authenticated)
             throw new AppException(ErrorCode.UNAUTHENTICATED, "Sai tên đăng nhập hoặc mật khẩu. Vui lòng kiểm tra lại!");
+        }
 
         GeneratedToken accessTokenData = generateAccessTokenData(user);
 
@@ -126,13 +151,15 @@ public class AuthenticationServiceImpl implements AuthenticationService {
                 .anyMatch(name -> name.equals("ADMIN") || name.equals("MANAGE"));
     }
 
-    // Đăng xuất và vô hiệu hóa token + giải phóng khóa quầy POS của token này
+    // Đăng xuất và vô hiệu hóa token + giải phóng khóa quầy POS của token này (chỉ sau khi verify chữ ký JWT)
     public void logout(LogoutRequest request) throws ParseException, JOSEException {
+        if (request == null) {
+            return;
+        }
         if (request.getToken() != null && !request.getToken().isBlank()) {
-            String jti = extractTokenIdSafely(request.getToken());
-            invalidateSingleToken(request.getToken(), false);
-            if (posTerminalSessionService != null && jti != null) {
-                posTerminalSessionService.releaseByTokenJti(jti);
+            String verifiedJti = invalidateSingleToken(request.getToken(), false);
+            if (posTerminalSessionService != null && verifiedJti != null) {
+                posTerminalSessionService.releaseByTokenJti(verifiedJti);
             }
         }
         if (request.getRefreshToken() != null && !request.getRefreshToken().isBlank()) {
@@ -140,15 +167,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         }
     }
 
-    private String extractTokenIdSafely(String token) {
-        try {
-            return SignedJWT.parse(token).getJWTClaimsSet().getJWTID();
-        } catch (Exception ignored) {
-            return null;
-        }
-    }
-
-    private void invalidateSingleToken(String token, boolean isRefresh) {
+    private String invalidateSingleToken(String token, boolean isRefresh) {
         try {
             var signToken = verifyToken(token, isRefresh);
             String jit = signToken.getJWTClaimsSet().getJWTID();
@@ -160,15 +179,20 @@ public class AuthenticationServiceImpl implements AuthenticationService {
             if (jwtValidationCacheService != null) {
                 jwtValidationCacheService.markTokenRevoked(jit, expiryTime);
             }
+            return jit;
         } catch (AppException exception) {
             log.info("Token already invalid or expired");
         } catch (Exception exception) {
             log.warn("Failed to invalidate token during logout", exception);
         }
+        return null;
     }
 
     // Xác minh JWT
     private SignedJWT verifyToken(String token, boolean isRefresh) throws JOSEException, ParseException {
+        if (token == null || token.isBlank()) {
+            throw new AppException(ErrorCode.UNAUTHENTICATED, "Thiếu token xác thực");
+        }
         JWSVerifier verifier = new MACVerifier(signerKey.getBytes(StandardCharsets.UTF_8));
         SignedJWT signedJWT = SignedJWT.parse(token);
         JWTClaimsSet claims = signedJWT.getJWTClaimsSet();
@@ -199,17 +223,18 @@ public class AuthenticationServiceImpl implements AuthenticationService {
             throw new AppException(ErrorCode.UNAUTHENTICATED, "Phiên đăng nhập đã bị đăng xuất hoặc vô hiệu hóa");
         }
 
-        // Validate token_type claim
+        // Validate required token_type claim
         Object tokenTypeObj = claims.getClaim("token_type");
-        if (tokenTypeObj != null) {
-            String tokenType = tokenTypeObj.toString();
-            if (isRefresh && !"REFRESH".equalsIgnoreCase(tokenType)) {
-                log.warn("Attempt to use non-refresh token (type: {}) for refresh", tokenType);
-                throw new AppException(ErrorCode.UNAUTHENTICATED, "Token không phải là Refresh Token hợp lệ");
-            } else if (!isRefresh && "REFRESH".equalsIgnoreCase(tokenType)) {
-                log.warn("Attempt to use refresh token as access token");
-                throw new AppException(ErrorCode.UNAUTHENTICATED, "Không thể sử dụng Refresh Token thay cho Access Token");
-            }
+        if (tokenTypeObj == null) {
+            throw new AppException(ErrorCode.UNAUTHENTICATED, "Token thiếu thông tin loại token");
+        }
+        String tokenType = tokenTypeObj.toString();
+        if (isRefresh && !"REFRESH".equalsIgnoreCase(tokenType)) {
+            log.warn("Attempt to use non-refresh token (type: {}) for refresh", tokenType);
+            throw new AppException(ErrorCode.UNAUTHENTICATED, "Token không phải là Refresh Token hợp lệ");
+        } else if (!isRefresh && "REFRESH".equalsIgnoreCase(tokenType)) {
+            log.warn("Attempt to use refresh token as access token");
+            throw new AppException(ErrorCode.UNAUTHENTICATED, "Không thể sử dụng Refresh Token thay cho Access Token");
         }
 
         return signedJWT;
@@ -217,7 +242,13 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
     // Làm mới token
     public AuthenticationResponse refreshToken(RefreshRequest request) throws ParseException, JOSEException {
-        var signedJWT = verifyToken(request.getToken(), true);
+        String rawRefreshToken = (request != null && request.getToken() != null && !request.getToken().isBlank())
+                ? request.getToken()
+                : (request != null ? request.getRefreshToken() : null);
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            throw new AppException(ErrorCode.UNAUTHENTICATED, "Thiếu Refresh Token");
+        }
+        var signedJWT = verifyToken(rawRefreshToken, true);
 
         var jit = signedJWT.getJWTClaimsSet().getJWTID();
         var expiryTime = signedJWT.getJWTClaimsSet().getExpirationTime();
@@ -248,9 +279,19 @@ public class AuthenticationServiceImpl implements AuthenticationService {
             jwtValidationCacheService.markTokenRevoked(jit, expiryTime);
         }
 
-        var token = generateToken(user);
+        GeneratedToken accessTokenData = generateAccessTokenData(user);
+        if (posTerminalSessionService != null) {
+            posTerminalSessionService.refreshActiveSessionsForUser(
+                    user.getUsername(),
+                    accessTokenData.jti(),
+                    accessTokenData.expiresAt());
+        }
         var refreshToken = generateRefreshToken(user);
-        return AuthenticationResponse.builder().token(token).refreshToken(refreshToken).authenticated(true).build();
+        return AuthenticationResponse.builder()
+                .token(accessTokenData.token())
+                .refreshToken(refreshToken)
+                .authenticated(true)
+                .build();
     }
 
     private String generateRefreshToken(User user) {

@@ -133,11 +133,27 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
         webhookEventRepository.save(event);
 
         try {
+            // 2b. Xác thực trạng thái giao dịch từ cổng thanh toán
+            String gwStatus = payload.getStatus() != null ? payload.getStatus().trim().toUpperCase() : "";
+            if (!gwStatus.isEmpty() && !gwStatus.equals("SUCCESS") && !gwStatus.equals("PAID") && !gwStatus.equals("COMPLETED")) {
+                event.setStatus(WebhookEvent.WebhookStatus.FAILED);
+                webhookEventRepository.save(event);
+                return WebhookResult.builder()
+                        .success(false)
+                        .isDuplicate(false)
+                        .idempotencyKey(safeKey)
+                        .orderId(payload.getOrderId())
+                        .message("Giao dịch từ cổng thanh toán không thành công (" + gwStatus + ").")
+                        .build();
+            }
+
             // 3. Tìm đơn hàng tương ứng theo ID hoặc mã đơn hàng (orderCode)
             Orders order = null;
             if (payload.getOrderId() != null && !payload.getOrderId().isBlank()) {
-                order = orderRepository.findById(payload.getOrderId())
-                        .orElse(orderRepository.findByOrderCode(payload.getOrderId()).orElse(null));
+                order = orderRepository.findByIdWithLock(payload.getOrderId())
+                        .orElseGet(() -> orderRepository.findByOrderCode(payload.getOrderId())
+                                .flatMap(o -> orderRepository.findByIdWithLock(o.getId()))
+                                .orElse(null));
             }
 
             if (order == null) {
@@ -172,6 +188,10 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
                         .orderId(payload.getOrderId())
                         .message("Đơn hàng không tồn tại trong hệ thống POS.")
                         .build();
+            }
+
+            if (order.getStatus() == OrderStatus.CANCELED) {
+                throw new AppException(ErrorCode.INVALID_REQUEST, "Không thể thanh toán đơn hàng đã bị hủy.");
             }
 
             // 4. Nếu đơn hàng đã PAID
